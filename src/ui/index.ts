@@ -1,2 +1,163 @@
-import type { UiApi } from '../core/types';
-export function createUi(): UiApi { throw new Error('ui: pendiente (agente Interfaz)'); }
+// Interfaz: controles (teclado/mouse/táctil) -> ctx.input, HUD, pantalla de inicio y misiones.
+import type { GameContext, PlayerMode, UiApi } from '../core/types';
+import { CSS } from './styles';
+import { Controls } from './input';
+import { Compass, Gauges, Minimap, PlaceToast, el } from './hud';
+import { Missions } from './missions';
+import { StartScreen } from './start';
+import { Confetti, sfx, unlockAudio } from './fx';
+
+export interface UiExtras {
+  /** Opcional: main puede informar el progreso de carga ("Cargando edificios…", 0..1). */
+  setLoading(text: string, progress?: number): void;
+}
+
+export function createUi(): UiApi & UiExtras {
+  if (!document.getElementById('ag-ui-css')) {
+    const st = document.createElement('style');
+    st.id = 'ag-ui-css';
+    st.textContent = CSS;
+    document.head.append(st);
+  }
+
+  const root = el('div', 'ag-ui ag-menu');
+  const layer = el('div', 'ag-layer');
+  const hud = el('div', 'ag-hud');
+  const joy = el('div', 'ag-joy ag-ghost', '<div class="ag-joy-knob"></div><div class="ag-joy-hint">👆 Tocá y mové</div>');
+  const knob = joy.firstElementChild as HTMLElement;
+  const lookHint = el('div', 'ag-look-hint', '👉 Deslizá acá<br>para mirar');
+  const help = el('div', 'ag-help', 'Hacé <b>clic</b> para mirar con el mouse · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> mover · <kbd>Espacio</kbd> saltar · <kbd>Shift</kbd> correr · <kbd>E</kbd> águila · <kbd>Esc</kbd> soltar mouse');
+
+  const compass = new Compass();
+  const minimap = new Minimap();
+  const gauges = new Gauges();
+  const place = new PlaceToast();
+  const missions = new Missions();
+  const confetti = new Confetti();
+  const banner = el('div', 'ag-banner');
+  const start = new StartScreen();
+
+  const actions = el('div', 'ag-actions');
+  const mainBtn = el('button', 'ag-btn ag-btn-main ag-hint');
+  const jumpBtn = el('button', 'ag-btn ag-btn-small ag-btn-jump');
+  const sprintBtn = el('button', 'ag-btn ag-btn-small ag-btn-sprint');
+  for (const b of [mainBtn, jumpBtn, sprintBtn]) b.setAttribute('type', 'button');
+  actions.append(jumpBtn, sprintBtn, mainBtn);
+
+  hud.append(joy, lookHint, minimap.root, gauges.root, compass.root, place.root, missions.root, help, actions, banner);
+  root.append(layer, hud, confetti.root, start.root);
+
+  const controls = new Controls(layer, joy, knob);
+  const setTouch = (t: boolean) => { root.classList.toggle('ag-touch', t); root.classList.toggle('ag-desktop', !t); };
+  setTouch(controls.touchMode);
+  controls.onTouchModeChange = setTouch;
+  controls.bindHold(jumpBtn, 'jump');
+  controls.bindHold(sprintBtn, 'sprint');
+  controls.bindTap(mainBtn, () => controls.requestTransform());
+
+  let ctx: GameContext | null = null;
+  let lastMode: PlayerMode | '' = '';
+
+  controls.onTransform = () => {
+    if (!ctx) return;
+    mainBtn.classList.remove('ag-pop', 'ag-hint');
+    void mainBtn.offsetWidth; // reinicia la animación
+    mainBtn.classList.add('ag-pop');
+    sparkles(actions, mainBtn);
+    if (ctx.player.mode === 'walk') sfx.toEagle(); else sfx.toGirl();
+  };
+  controls.onFirstLook = () => { lookHint.style.opacity = '0'; };
+
+  // Cartel de logro
+  let bannerT = 0;
+  missions.onComplete = (text, all) => {
+    banner.innerHTML = all ? '🏆 ¡Completaste todas las misiones!<small>¡Sos una genia!</small>' : `⭐ ¡Lo lograste! ⭐<small>${text}</small>`;
+    banner.classList.add('ag-show');
+    bannerT = all ? 5 : 3;
+    confetti.burst(all ? 320 : 160);
+    sfx.win();
+  };
+
+  start.onPlay = () => {
+    unlockAudio();
+    sfx.tap();
+    if (controls.touchMode) goFullscreen();
+    start.show(false);
+    root.classList.remove('ag-menu');
+    controls.enabled = true;
+    controls.requestPointerLock();
+    setTimeout(() => { help.style.opacity = '0'; }, 14000);
+  };
+
+  // Montar ya (antes de init) para mostrar la pantalla de carga mientras el mundo inicializa.
+  const early = document.getElementById('ui');
+  if (early) early.append(root);
+
+  function setMainBtn(mode: PlayerMode) {
+    mainBtn.classList.toggle('ag-fly', mode === 'fly');
+    mainBtn.classList.toggle('ag-busy', mode === 'transforming');
+    const key = '<span class="ag-key">E</span>';
+    if (mode === 'walk') mainBtn.innerHTML = `${key}<span class="ag-ico">🦅</span><span class="ag-lbl">¡Águila!</span>`;
+    else if (mode === 'fly') mainBtn.innerHTML = `${key}<span class="ag-ico">👧</span><span class="ag-lbl">Volver</span>`;
+    else mainBtn.innerHTML = '<span class="ag-ico">✨</span><span class="ag-lbl">¡Magia!</span>';
+    mainBtn.setAttribute('aria-label', mode === 'walk' ? 'Transformarse en águila' : 'Volver a ser nena');
+    jumpBtn.innerHTML = mode === 'walk' ? '<span class="ag-ico">⬆️</span><span class="ag-lbl">Saltar</span>' : '<span class="ag-ico">🪶</span><span class="ag-lbl">Aletear</span>';
+    sprintBtn.innerHTML = mode === 'walk' ? '<span class="ag-ico">💨</span><span class="ag-lbl">Correr</span>' : '<span class="ag-ico">⬇️</span><span class="ag-lbl">Picada</span>';
+    jumpBtn.setAttribute('aria-label', mode === 'walk' ? 'Saltar' : 'Aletear');
+    sprintBtn.setAttribute('aria-label', mode === 'walk' ? 'Correr' : 'Picada');
+  }
+  setMainBtn('walk');
+
+  return {
+    setLoading(text, progress) { start.setProgress(text, progress); },
+
+    async init(c) {
+      ctx = c;
+      if (root.parentElement !== c.uiRoot) c.uiRoot.append(root);
+      missions.setup(c);
+      start.setReady();
+    },
+
+    update(dt) {
+      if (!ctx) return;
+      controls.write(ctx.input);
+      const p = ctx.player;
+      if (p.mode !== lastMode) { lastMode = p.mode; setMainBtn(p.mode); }
+      if (bannerT > 0 && (bannerT -= dt) <= 0) banner.classList.remove('ag-show');
+      confetti.update(dt);
+      if (!controls.enabled) return;
+      const lms = ctx.world.landmarks ?? [];
+      missions.update(dt, ctx);
+      const target = missions.currentTarget();
+      compass.update(p.heading, p.position.x, p.position.z, target);
+      minimap.update(dt, ctx, lms, target);
+      gauges.update(dt, ctx);
+      place.update(dt, ctx, lms);
+    },
+  };
+}
+
+function sparkles(host: HTMLElement, btn: HTMLElement) {
+  const icons = ['✨', '⭐', '🪶', '💫'];
+  const cx = btn.offsetLeft + btn.offsetWidth / 2, cy = btn.offsetTop + btn.offsetHeight / 2;
+  for (let i = 0; i < 8; i++) {
+    const s = el('span', 'ag-spark', icons[i % icons.length]);
+    const a = (i / 8) * Math.PI * 2;
+    s.style.left = `${cx}px`; s.style.top = `${cy}px`;
+    s.style.setProperty('--dx', `${Math.cos(a) * 110}px`);
+    s.style.setProperty('--dy', `${Math.sin(a) * 110}px`);
+    host.append(s);
+    setTimeout(() => s.remove(), 750);
+  }
+}
+
+function goFullscreen() {
+  const d = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
+  try {
+    if (document.fullscreenElement) return;
+    const r = d.requestFullscreen ? d.requestFullscreen({ navigationUI: 'hide' }) : d.webkitRequestFullscreen?.();
+    Promise.resolve(r)
+      .then(() => (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }).lock?.('landscape'))
+      .catch(() => {});
+  } catch { /* iPhone no soporta pantalla completa: no pasa nada */ }
+}
