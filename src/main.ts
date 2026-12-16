@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { GameContext, InputState } from './core/types';
 import { createWorld } from './world';
 import { createPlayer } from './player';
-import { createCharacters, buildHumanoid } from './characters';
+import { createCharacters, buildHumanoid, getNpcPositions } from './characters';
 import { createUi } from './ui';
 
 async function main() {
@@ -29,6 +29,7 @@ async function main() {
   const input: InputState = { move: { x: 0, y: 0 }, look: { dx: 0, dy: 0 }, jump: false, sprint: false, transform: false };
   const ctx = { scene, camera, renderer, input, uiRoot, quality } as GameContext;
   ctx.buildHumanoid = buildHumanoid;
+  ctx.npcPositions = getNpcPositions;
   ctx.world = createWorld();
   ctx.player = createPlayer();
   const characters = createCharacters();

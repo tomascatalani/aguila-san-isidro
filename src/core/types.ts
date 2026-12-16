@@ -59,7 +59,7 @@ export interface UiApi {
 /** Personaje humanoide animado (lo construye src/characters, lo usan player y NPCs) */
 export type HumanoidAnim = 'idle' | 'walk' | 'run' | 'jump' | 'fall' | 'wave';
 export interface HumanoidRig {
-  /** Raíz: pies en y=0, mirando hacia -Z */
+  /** Raíz: pies en y=0, mirando hacia -Z. Para orientar según heading del proyecto: root.rotation.y = -heading */
   root: THREE.Object3D;
   setAnim(anim: HumanoidAnim): void;
   update(dt: number): void;
