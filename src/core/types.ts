@@ -27,6 +27,10 @@ export interface WorldApi {
   surfaceHeight(x: number, z: number): number;
   /** true si (x,z) está dentro de un edificio (para no atravesar paredes caminando) */
   isBlocked(x: number, z: number): boolean;
+  /** Altura (y) del agua del río en coordenadas del mundo. Opcional: usar con `world.waterLevel ?? -Infinity`. */
+  waterLevel?: number;
+  /** true si (x,z) es agua (río, dársenas). Opcional. */
+  isWater?(x: number, z: number): boolean;
   roads: RoadPath[];
   landmarks: Landmark[];
 }
