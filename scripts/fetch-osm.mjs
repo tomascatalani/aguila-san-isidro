@@ -276,8 +276,9 @@ for (const a of areas) {
     // lo de 3+ plantas, como departamentos. Los comercios bajos quedan como comercio (vidriera + toldo).
     const lv = !isNaN(levels) ? levels : !isNaN(parseFloat(t.height)) ? parseFloat(t.height) / 3 : NaN;
     if (['house', 'commercial', 'apartments', 'civic'].includes(kind)) {
-      if ((lv <= 2 || (isNaN(lv) && area < 350)) && !(kind === 'commercial' && (t.shop || area > 250)) && kind !== 'civic') {
-        kind = 'house'; const fl = !isNaN(lv) ? Math.max(1, Math.round(lv)) : (rnd() < 0.55 ? 2 : 1); h = fl === 1 ? 3.0 : fl * 2.85;
+      if ((lv <= 2 || (isNaN(lv) && area < 350)) && area < 450 && !(kind === 'commercial' && (t.shop || area > 250)) && kind !== 'civic') {
+        kind = 'house'; const fl = !isNaN(lv) ? Math.max(1, Math.round(lv)) : (rnd() < 0.45 ? 2 : 1); h = fl === 1 ? 2.9 : fl * 2.8;
+      } else if (kind === 'house' && area >= 450) { kind = 'civic';
       } else if (lv >= 3 && kind !== 'civic') { kind = 'apartments'; h = !isNaN(parseFloat(t.height)) ? parseFloat(t.height) : lv * 2.9 + 0.6; }
     }
     let minH = parseFloat(t.min_height); if (isNaN(minH)) minH = !isNaN(parseFloat(t['building:min_level'])) ? parseFloat(t['building:min_level']) * 3 : 0;
@@ -442,7 +443,7 @@ for (const r of roadsOut) {
         let h, kind, roof = 0;
         if (tall) { h = Math.round(rr(4, 11)) * 3 + 1; kind = 'apartments'; }
         else if (commercial) { h = rnd() < 0.5 ? rr(4, 4.5) : rnd() < 0.7 ? rr(7, 8) : rr(10, 11); kind = 'commercial'; roof = 0; }
-        else { h = rnd() < 0.42 ? 3.0 : 5.75; kind = 'house'; roof = 1; }
+        else { h = rnd() < 0.65 ? 2.9 : 5.6; kind = 'house'; roof = 1; }
         fillRings([ring], BLD);
         // bits de 'roof': 1 techo inclinado, 2 el lado 0-1 da a la calle, 4 anexo (garaje/ala); bits 8+: jardín al frente (m)
         const garden = Math.max(0, Math.min(31, Math.round(setback - (r.w / 2 + 2.75))));
@@ -539,7 +540,22 @@ const cfgSrc = fs.readFileSync(path.join(ROOT, 'src/core/config.ts'), 'utf8');
 const HOMES = [...cfgSrc.matchAll(/\{\s*id:\s*'([^']+)',\s*name:\s*'([^']+)',\s*street:\s*'([^']+)',\s*number:\s*(\d+)/g)].map((m) => ({ id: m[1], name: m[2], street: m[3], number: +m[4] }));
 const norm = (s) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/^(avenida|av\.|calle|combate)\s+/, '').trim();
 const homeMarks = [];
+// Lotes CONFIRMADOS por la familia: punto de vereda frente a la casa + dirección vereda→casa (coordenadas locales fijas,
+// no se recalculan por numeración). Solo coordenadas; calle y número nunca salen del script.
+const HOME_FIXED = {
+  'casa-barbara': { x: 284.1, z: -141.3, fx: 0.509, fz: 0.861 },
+  'casa-giuli': { x: -499.0, z: 2665.2, fx: -0.877, fz: 0.481 },
+  // casa de techo gris de dos volúmenes, centro real en (1450.9, -137.9)
+  'casa-tom': { x: 1444.9, z: -126.4, fx: 0.462, fz: -0.887 },
+};
 for (const home of HOMES) {
+  const fixed = HOME_FIXED[home.id];
+  if (fixed) {
+    const blocked = !!(gget(fixed.x, fixed.z) & BLD);
+    console.log(`Casa ${home.id}: posición fija (${fixed.x}, ${fixed.z})${blocked ? ' ¡OJO: dentro de un edificio OSM!' : ''}`);
+    homeMarks.push({ id: home.id, name: home.name, ...fixed });
+    continue;
+  }
   const st = norm(home.street);
   // puntos con dirección de esa calle (nodos y centroides de edificios/parcelas)
   const pts = [];

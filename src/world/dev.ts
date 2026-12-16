@@ -53,6 +53,27 @@ function placeHome(id: string, back = 16, side = 5, h = 1.6) {
   controls.update();
 }
 (window as unknown as Record<string, unknown>).__placeHome = placeHome;
+/** Parado en la vereda de la calle residencial más cercana al hito, mirando a lo largo de la cuadra. */
+function placeStreet(id: string, h = 1.6, shift = 0) {
+  const lm = world.landmarks.find((l) => l.id === id) ?? { x: 0, z: 0 };
+  let best: { d: number; x: number; z: number; ux: number; uz: number } | null = null;
+  for (const r of world.roads) {
+    if (r.kind !== 'residential') continue;
+    for (let i = 0; i + 1 < r.points.length; i++) {
+      const a = r.points[i], b = r.points[i + 1]; const L = Math.hypot(b.x - a.x, b.z - a.z); if (L < 60) continue;
+      const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2, d = Math.hypot(mx - lm.x, mz - lm.z);
+      if (!best || d < best.d) best = { d, x: a.x + (b.x - a.x) * 0.25, z: a.z + (b.z - a.z) * 0.25, ux: (b.x - a.x) / L, uz: (b.z - a.z) / L };
+    }
+  }
+  if (!best) return;
+  const off = 0.6 + shift; // cerca del eje (los autos estacionan junto al cordón), mirando a lo largo
+  const x = best.x - best.uz * off, z = best.z + best.ux * off;
+  const gy = world.groundHeight(x, z);
+  camera.position.set(x, gy + h, z);
+  controls.target.set(x + best.ux * 40, gy + h - 0.6, z + best.uz * 40);
+  controls.update();
+}
+(window as unknown as Record<string, unknown>).__placeStreet = placeStreet;
 
 await world.init(ctx);
 place(P.get('lm') || 'catedral', +(P.get('h') ?? 60), +(P.get('d') ?? 160), +(P.get('yaw') ?? 0), +(P.get('tx') ?? 0), +(P.get('tz') ?? 0));

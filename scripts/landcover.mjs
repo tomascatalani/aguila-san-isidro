@@ -160,6 +160,18 @@ export function bakeLandcover(o) {
   for (const r of R) if (CAR.has(r.kind)) fillLine(r.pts, r.w / 2, MAJOR.has(r.kind) ? C.ASPHALT_MAJOR : C.ASPHALT, 255, (c) => notWater(c) || r.bridge);
   for (const r of R) if (r.kind === 'rail' || r.kind === 'light_rail') fillLine(r.pts, 0.9, C.RAIL_TRACK, 1);
 
+  // 3b) jardines al frente de las casas procedurales (pasto prolijo entre la línea municipal y la fachada)
+  for (const b of buildings) {
+    const garden = (b.roof >> 8) & 31;
+    if (!b.front || b.kind !== 'house' || garden < 2 || (b.roof & 4)) continue;
+    const [p0, p1, , p3] = b.ring;
+    const L = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]), D = Math.hypot(p3[0] - p0[0], p3[1] - p0[1]);
+    const ux = (p1[0] - p0[0]) / L, uz = (p1[1] - p0[1]) / L, fx = -(p3[0] - p0[0]) / D, fz = -(p3[1] - p0[1]) / D;
+    const e = 1.8, g = garden - 0.4;
+    const q = [[p0[0] - ux * e, p0[1] - uz * e], [p1[0] + ux * e, p1[1] + uz * e], [p1[0] + ux * e + fx * g, p1[1] + uz * e + fz * g], [p0[0] - ux * e + fx * g, p0[1] - uz * e + fz * g]];
+    fillPoly([q], C.LAWN, 2);
+  }
+
   // 4) piletas
   for (const w of waterPolys) if (w.kind === 1) fillPoly([w.ring], C.POOL, 2);
 

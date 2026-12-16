@@ -7,7 +7,7 @@ import { HeightField, SolidIndex, loadJson, makeSolid, pointInRing, DATA_URL, ty
 import { SatelliteTerrain, probeSatellite } from './terrain';
 import { MaquetaGround, type GroundMeta } from './maqueta';
 import { localToLatLon } from '../core/geo';
-import { buildBuildings, buildGreens, buildRoads, buildSmallWater, buildTrees, crownHiGeometry, crownSize, treeHash, treeTrunkH, type Materials, type TreeSet } from './chunkbuild';
+import { buildBuildings, buildGreens, buildRoads, buildSmallWater, buildTrees, carGeometry, carSlots, CAR_COLORS, crownHiGeometry, crownSize, treeHash, treeTrunkH, type Materials, type TreeSet } from './chunkbuild';
 import { buildCathedral, buildBoats, buildPlazaFurniture, buildHome, HOME_COLORS } from './landmarks';
 import { createEnvironment, type Environment } from './env';
 import * as T from './textures';
@@ -17,7 +17,7 @@ import { CESIUM_ION_TOKEN } from '../core/config';
 interface ChunkState {
   key: string; cx: number; cz: number;
   data?: ChunkData; loading?: boolean; crowns?: boolean;
-  built?: boolean; group?: THREE.Group; trees?: TreeSet | null; greens?: THREE.Mesh[]; roadMeshes?: THREE.Mesh[]; detail?: THREE.Mesh[];
+  built?: boolean; group?: THREE.Group; trees?: TreeSet | null; greens?: THREE.Mesh[]; roadMeshes?: THREE.Mesh[]; detail?: THREE.Mesh[]; cars?: Float32Array;
 }
 
 export interface WorldDebug {
@@ -61,6 +61,9 @@ class World implements WorldApi {
   // copas detalladas: UNA malla instanciada con los árboles a menos de nearTreeR de la cámara (el resto, copa simple por chunk)
   private nearCrowns!: THREE.InstancedMesh;
   private nearTreeR = 150;
+  // autos estacionados: una malla instanciada con los cercanos a la cámara
+  private nearCars!: THREE.InstancedMesh;
+  private carR = 120;
   private nearAt = new THREE.Vector3(1e9, 0, 0);
   private nearT = 0;
   // Google 3D Tiles
@@ -104,6 +107,13 @@ class World implements WorldApi {
     this.nearCrowns.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.nearCrowns.setColorAt(0, new THREE.Color());
     this.osmRoot.add(this.nearCrowns);
+    this.carR = this.low ? 90 : 200;
+    this.nearCars = new THREE.InstancedMesh(carGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.25 }), this.low ? 120 : 500);
+    this.nearCars.count = 0; this.nearCars.frustumCulled = false; this.nearCars.name = 'near-cars';
+    this.nearCars.castShadow = !this.low && ctx.renderer.shadowMap.enabled;
+    this.nearCars.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.nearCars.setColorAt(0, new THREE.Color());
+    this.osmRoot.add(this.nearCars);
     this.aniso = Math.min(ctx.renderer.capabilities.getMaxAnisotropy(), this.low ? 4 : 8);
     this.maqueta = new MaquetaGround(meta as Meta & { ground?: GroundMeta }, (x, z) => this.bakedGround(x, z), this.waterY, this.low, this.aniso);
     this.osmRoot.add(this.maqueta.group);
@@ -272,8 +282,8 @@ class World implements WorldApi {
       roofFlat: std({ map: roofT, vertexColors: true, roughness: 0.85 }),
       // techos: tejas en gris claro, el color (teja/pizarra/losa) va por vértice
       roofTile: std({ map: roofT, vertexColors: true, roughness: 0.85 }),
-      asphalt: road(T.asphaltTexture(false)),
-      asphaltMarked: road(T.asphaltTexture(true)),
+      asphalt: road(T.asphaltTexture(false), { color: '#e2d9cc' }),
+      asphaltMarked: road(T.asphaltTexture(true), { color: '#e2d9cc' }),
       sidewalk: road(T.sidewalkTexture()),
       path: road(T.sidewalkTexture(), { color: '#d9c7a6' }),
       rail: road(T.ballastTexture()),
@@ -349,6 +359,8 @@ class World implements WorldApi {
     const b = buildBuildings(c.data.b, gh, this.mats, (x, z) => this.homes.some((h) => Math.hypot(h.center.x - x, h.center.z - z) < 11), low);
     for (const m of b.meshes) { m.castShadow = this.ctx.renderer.shadowMap.enabled; m.receiveShadow = !low; g.add(m); }
     for (const s of b.solids) this.solids.add(makeSolid(s.ring, s.top, s.ridge));
+    let seed = 7; for (const ch of c.key) seed = seed * 31 + ch.charCodeAt(0);
+    c.cars = carSlots(c.data.r, this.meta.kinds, gh, seed, (x, z) => this.homes.some((h) => Math.hypot(h.center.x - x, h.center.z - z) < 24));
     c.roadMeshes = [...buildRoads(c.data.r, this.meta.kinds, gh, this.mats, true, low), ...buildSmallWater(c.data.w, gh, this.mats)];
     for (const m of c.roadMeshes) g.add(m);
     c.detail = b.meshes.filter((m) => m.userData.near);
@@ -433,6 +445,23 @@ class World implements WorldApi {
     this.nearCrowns.count = n;
     this.nearCrowns.instanceMatrix.needsUpdate = true;
     this.nearCrowns.instanceColor!.needsUpdate = true;
+    // autos estacionados
+    const CR = this.carR, CR2 = CR * CR, cm = this.nearCars, cap2 = cm.instanceMatrix.count;
+    const m4 = new THREE.Matrix4(), col = new THREE.Color();
+    let k = 0;
+    if (cam.y - this.bakedGround(cam.x, cam.z) < 120) for (const c of this.chunks.values()) {
+      if (!c.cars || !c.group?.visible) continue;
+      const dx = Math.max(c.cx - S / 2 - cam.x, 0, cam.x - c.cx - S / 2), dz = Math.max(c.cz - S / 2 - cam.z, 0, cam.z - c.cz - S / 2);
+      if (dx * dx + dz * dz > CR2) continue;
+      const a = c.cars;
+      for (let i = 0; i < a.length && k < cap2; i += 5) {
+        const x = a[i] - cam.x, z = a[i + 2] - cam.z;
+        if (x * x + z * z > CR2) continue;
+        m4.makeRotationY(a[i + 3]); m4.setPosition(a[i], a[i + 1], a[i + 2]);
+        cm.setMatrixAt(k, m4); cm.setColorAt(k, col.set(CAR_COLORS[a[i + 4]])); k++;
+      }
+    }
+    cm.count = k; cm.instanceMatrix.needsUpdate = true; cm.instanceColor!.needsUpdate = true;
   }
 
   /** Terreno horneado (sin techos), con y=0 en Plaza Mitre. */
