@@ -4,6 +4,7 @@ import type { GameContext, Landmark } from '../core/types';
 import { CHARACTERS } from '../core/config';
 import { HEADING_SIGN, bearing, el, type Target } from './hud';
 import { faceEl } from './faces';
+import { longPress } from './longpress';
 
 interface Mission {
   /** texto chico, para el adulto */
@@ -33,6 +34,8 @@ const heightAboveGround = (g: GameContext) => {
 const PRAISE = ['¡Muy bien, Almen!', '¡Genial, Almendrita!', '¡Bravo, Almen!', '¡Qué bien, Almendrita!'];
 
 // Flecha con cola (cuerpo + punta), con borde blanco para que se vea sobre cualquier fondo.
+// Flecha curva de "date vuelta" (objetivo atrás). Se espeja para el lado izquierdo.
+const UTURN_SVG = '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M12 44 L12 22 A12 12 0 0 1 36 22 L36 26 L44 26 L31 41 L18 26 L26 26 L26 22 A2 2 0 0 0 22 22 L22 44 Z" fill="#ff6b00" stroke="#fff" stroke-width="3.5" stroke-linejoin="round"/></svg>';
 const ARROW_SVG = '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 3 L42 23 L31 23 L31 45 L17 45 L17 23 L6 23 Z" fill="#ff6b00" stroke="#fff" stroke-width="3.5" stroke-linejoin="round"/></svg>';
 
 export class Missions {
@@ -53,6 +56,7 @@ export class Missions {
   private startD = 1;
   private acc = 1;
   private lastArrow = NaN;
+  private arrowKind = 'S';
   private lastBar = NaN;
   private praise = 0;
   private announced = false;
@@ -65,7 +69,7 @@ export class Missions {
     row.append(this.soundBtn, this.toggle);
     this.card.append(this.cardVisual, this.arrow, this.bar, this.cardText);
     for (const b of [this.card, this.toggle, this.soundBtn]) b.setAttribute('type', 'button');
-    this.toggle.setAttribute('aria-label', 'Lista de misiones (para grandes)');
+    this.toggle.setAttribute('aria-label', 'Lista de misiones (para grandes: mantener apretado)');
     this.root.append(row, this.card);
     const panel = el('div', 'ag-msheet-panel');
     const close = el('button', 'ag-msheet-close', '✖');
@@ -75,18 +79,23 @@ export class Missions {
     this.sheet.append(panel);
     const stop = (e: Event) => e.stopPropagation();
     for (const b of [this.toggle, this.card, this.soundBtn, panel]) b.addEventListener('pointerdown', stop);
-    // ⭐ es un interruptor: está por encima del fondo de la hoja, así que siempre recibe su propio toque
-    this.toggle.addEventListener('click', () => this.open(!this.isOpen));
+    // ⭐ (para el adulto): toque largo abre la lista; con la lista abierta el fondo la tapa y cualquier toque afuera la cierra
+    longPress(this.toggle, () => this.open(!this.isOpen));
     // tocar la tarjeta repite la misión en voz alta
     this.card.addEventListener('click', () => { if (this.cur) this.onSay(this.cur.say, true, true); });
-    close.addEventListener('click', () => this.open(false));
+    close.addEventListener('click', () => { if (this.armed) this.open(false); });
     // el fondo cierra con click (bajar y subir sobre el fondo), no en pointerdown: así nada se reabre
     this.sheet.addEventListener('pointerdown', (e) => { if (e.target === this.sheet) e.preventDefault(); });
-    this.sheet.addEventListener('click', (e) => { if (e.target === this.sheet) this.open(false); });
+    // (se ignora el click "fantasma" que llega al soltar el toque largo que la abrió)
+    // sólo cierra (fondo o ✕) con un toque nuevo: no con el "click" que deja el toque largo de ⭐ al soltar
+    this.sheet.addEventListener('pointerdown', () => { this.armed = true; }, true);
+    this.sheet.addEventListener('click', (e) => { if (e.target === this.sheet && this.armed) this.open(false); });
   }
 
   get isOpen() { return this.sheet.classList.contains('ag-show'); }
+  private armed = false;
   open(on: boolean) {
+    if (on && !this.isOpen) this.armed = false;
     this.sheet.classList.toggle('ag-show', on);
     this.toggle.classList.toggle('ag-on', on);
     this.toggle.setAttribute('aria-expanded', String(on));
@@ -158,13 +167,11 @@ export class Missions {
   markAnnounced() { this.announced = true; }
 
   /** Objetivo actual (primera misión sin cumplir que tenga lugar). */
+  /** Objetivo de la misión VISIBLE (si no tiene lugar, no hay objetivo en brújula/minimapa). */
   currentTarget(): Target | null {
-    for (const m of this.items) {
-      if (m.done) continue;
-      const t = m.target();
-      if (t) return { x: t.x, z: t.z, icon: m.icon === '🔎' ? '⭐' : m.icon, face: m.face };
-    }
-    return null;
+    const m = this.cur;
+    const t = m?.target();
+    return m && t ? { x: t.x, z: t.z, icon: m.icon === '🔎' ? '⭐' : m.icon, face: m.face } : null;
   }
 
   get current() { return this.cur; }
@@ -215,7 +222,14 @@ export class Missions {
       fill = 1 - d / this.startD;
       const rel = bearing(t.x - p.x, t.z - p.z) - ctx.player.heading * HEADING_SIGN;
       const deg = Math.round((Math.atan2(Math.sin(rel), Math.cos(rel)) * 180) / Math.PI);
-      if (deg !== this.lastArrow) { this.arrow.style.transform = `rotate(${deg}deg)`; this.lastArrow = deg; }
+      if (deg !== this.lastArrow) {
+        this.lastArrow = deg;
+        // atrás (más de 125°): flecha curva "date vuelta" hacia el lado más corto
+        const back = Math.abs(deg) > 125;
+        const kind = back ? (deg > 0 ? 'R' : 'L') : 'S';
+        if (kind !== this.arrowKind) { this.arrowKind = kind; this.arrow.innerHTML = back ? UTURN_SVG : ARROW_SVG; this.arrow.dataset.kind = kind; }
+        this.arrow.style.transform = back ? (deg > 0 ? 'none' : 'scaleX(-1)') : `rotate(${deg}deg)`;
+      }
     } else if (m.progress) fill = m.progress(ctx);
     const f = fill < 0 ? -1 : Math.round(Math.max(0.04, Math.min(1, fill)) * 50) / 50;
     if (f !== this.lastBar) {

@@ -1,13 +1,13 @@
 // Voz en español con la Web Speech API (gratis, sin archivos). La jugadora tiene 4 años y no lee:
 // todo lo importante se dice en voz alta. Cola corta, sin repetir de más; si no hay voces, no hace nada.
 
-const KEY = 'ag-voz';
 const PREF = ['es-AR', 'es-419', 'es-US', 'es-MX', 'es-ES'];
 
 interface Item { text: string; prio: number }
 
 export class Voice {
-  enabled = (() => { try { return localStorage.getItem(KEY) !== '0'; } catch { return true; } })();
+  /** Siempre arranca con voz: es la única guía de la nena. El silencio no se guarda. */
+  enabled = true;
   private synth: SpeechSynthesis | null = typeof speechSynthesis !== 'undefined' ? speechSynthesis : null;
   private voice: SpeechSynthesisVoice | null = null;
   private queue: Item[] = [];
@@ -35,7 +35,6 @@ export class Voice {
 
   setEnabled(on: boolean) {
     this.enabled = on;
-    try { localStorage.setItem(KEY, on ? '1' : '0'); } catch { /* */ }
     if (!on) this.stop();
     this.onChange(on);
   }

@@ -8,6 +8,7 @@ import { StartScreen } from './start';
 import { Confetti, sfx, unlockAudio } from './fx';
 import { Voice } from './voice';
 import { faceUrl } from './faces';
+import { longPress } from './longpress';
 
 export interface UiExtras {
   /** Opcional: main puede informar el progreso de carga ("Cargando edificios…", 0..1). */
@@ -49,16 +50,13 @@ export function createUi(): UiApi & UiExtras {
   const rotate = el('div', 'ag-rotate', '<div class="ag-rotate-phone">📱</div><div class="ag-rotate-txt">¡Girá el teléfono! 🔄</div>');
   rotate.setAttribute('role', 'alert');
   // salida para teléfonos con la rotación bloqueada: layout vertical mínimo (se recuerda)
-  const stayBtn = el('button', 'ag-rotate-stay', '▶ <small>Jugar así igual</small>');
+  // Es para el adulto: chico, gris, con toque largo, y NO se recuerda entre sesiones.
+  const stayBtn = el('button', 'ag-rotate-stay', '<span>Mantener apretado para jugar en vertical</span>');
   stayBtn.setAttribute('type', 'button');
+  stayBtn.setAttribute('aria-label', 'Mantener apretado para jugar en vertical (para grandes)');
   rotate.append(stayBtn);
-  const VKEY = 'ag-vertical';
-  let verticalOk = (() => { try { return localStorage.getItem(VKEY) === '1'; } catch { return false; } })();
-  stayBtn.addEventListener('click', () => {
-    verticalOk = true;
-    try { localStorage.setItem(VKEY, '1'); } catch { /* */ }
-    relayout();
-  });
+  let verticalOk = false;
+  longPress(stayBtn, () => { verticalOk = true; relayout(); });
 
   // Tutorial sin texto: una mano que muestra qué hacer y se va cuando lo hace
   const tuto = el('div', 'ag-tuto', '<span class="ag-tuto-hand">👆</span>');
@@ -81,9 +79,19 @@ export function createUi(): UiApi & UiExtras {
     root.classList.toggle('ag-portrait', portrait);
     root.classList.toggle('ag-short', !portrait && h < 330);
     const blocked = controls.touchMode && phone && portrait && !verticalOk;
+    if (blocked && !root.classList.contains('ag-blocked') && playing) voice.say('¡Girá el teléfono, Almen!', { prio: 2, repeatAfter: 20 });
     root.classList.toggle('ag-blocked', blocked);
     controls.enabled = playing && !blocked;
+    if (playing && !blocked) beginGame();
   };
+  /** Tutorial y voz de juego: recién cuando se puede jugar (no detrás del cartel de girar). */
+  let begun = false;
+  function beginGame() {
+    if (begun || !ctx) return;
+    begun = true;
+    if (ctx.player.mode === 'walk') startTuto(controls.touchMode ? 'move' : 'eagle');
+    else missions.announce();
+  }
   const setTouch = (t: boolean) => { root.classList.toggle('ag-touch', t); root.classList.toggle('ag-desktop', !t); relayout(); };
   setTouch(controls.touchMode);
   window.addEventListener('resize', relayout);
@@ -129,13 +137,15 @@ export function createUi(): UiApi & UiExtras {
     missions.soundBtn.style.display = voice.available ? '' : 'none';
   };
   syncSound();
-  missions.soundBtn.addEventListener('click', () => { voice.setEnabled(!voice.enabled); if (voice.enabled) voice.unlock('¡Hola!'); syncSound(); });
+  // toque largo; el silencio dura sólo esta sesión
+  longPress(missions.soundBtn, () => { voice.setEnabled(!voice.enabled); if (voice.enabled) voice.say('¡Hola!', { prio: 2, force: true }); syncSound(); });
 
   function placeHand() {
     const target = tutoStep === 'move' ? joy : mainBtn;
     const r = target.getBoundingClientRect(), rr = root.getBoundingClientRect();
-    tuto.style.left = `${r.left - rr.left + r.width / 2}px`;
-    tuto.style.top = `${r.top - rr.top + r.height / 2}px`;
+    // la mano mide ~70 px a la derecha de su punto: que no se salga de la pantalla
+    tuto.style.left = `${Math.min(r.left - rr.left + r.width / 2, rr.width - 100)}px`;
+    tuto.style.top = `${Math.min(r.top - rr.top + r.height / 2, rr.height - 104)}px`;
   }
   function startTuto(step: 'move' | 'eagle') {
     tutoStep = step;
@@ -153,7 +163,7 @@ export function createUi(): UiApi & UiExtras {
   start.onPlay = () => {
     unlockAudio();
     sfx.tap();
-    voice.unlock('¡Hola, Almendrita!');
+    voice.unlock(root.classList.contains('ag-blocked') ? '¡Girá el teléfono, Almen!' : '¡Hola, Almendrita!');
     if (controls.touchMode) goFullscreen();
     start.show(false);
     root.classList.remove('ag-menu');
@@ -161,8 +171,6 @@ export function createUi(): UiApi & UiExtras {
     relayout();
     if (controls.enabled) controls.requestPointerLock();
     setTimeout(() => { help.style.opacity = '0'; }, 14000);
-    if (ctx?.player.mode === 'walk') startTuto(controls.touchMode ? 'move' : 'eagle');
-    else missions.announce();
   };
 
   // Montar ya (antes de init) para mostrar la pantalla de carga mientras el mundo inicializa.
@@ -180,7 +188,7 @@ export function createUi(): UiApi & UiExtras {
     else mainBtn.innerHTML = '<span class="ag-ico">✨</span><span class="ag-lbl">¡Magia!</span>';
     mainBtn.setAttribute('aria-label', mode === 'transforming' ? 'Transformándose' : mode === 'walk' ? 'Transformarse en águila' : 'Volver a ser nena');
     jumpBtn.innerHTML = stable === 'walk' ? '<span class="ag-ico">⬆️</span><span class="ag-lbl">Saltar</span>' : '<span class="ag-ico">🪶</span><span class="ag-lbl">Aletear</span>';
-    sprintBtn.innerHTML = stable === 'walk' ? '<span class="ag-ico">💨</span><span class="ag-lbl">Correr</span>' : '<span class="ag-ico">⬇️</span><span class="ag-lbl">Picada</span>';
+    sprintBtn.innerHTML = stable === 'walk' ? '<span class="ag-ico">💨</span><span class="ag-lbl">Correr</span>' : '<span class="ag-ico">⚡</span><span class="ag-lbl">Picada</span>';
     jumpBtn.setAttribute('aria-label', stable === 'walk' ? 'Saltar' : 'Aletear');
     sprintBtn.setAttribute('aria-label', stable === 'walk' ? 'Correr' : 'Picada');
   }
