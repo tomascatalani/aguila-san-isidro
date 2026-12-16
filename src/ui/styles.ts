@@ -48,8 +48,10 @@ export const CSS = /* css */ `
 .ag-touch.ag-phone .ag-place{left:calc(var(--sal) + 175px)}
 .ag-touch.ag-phone .ag-place b{font-size:14px}
 /* celular: chico, una línea, sólo el nombre (la voz dice el resto) */
-/* celular apaisado: arriba, debajo de la brújula, fuera del centro (ahí vuela el águila) */
+/* celular apaisado caminando: arriba, debajo de la brújula, fuera del centro */
 .ag-touch.ag-phone:not(.ag-portrait) .ag-place{top:calc(var(--sat) + 54px);bottom:auto;left:calc(var(--sal) + var(--mm) + 24px);right:calc(var(--sar) + min(168px,26vw) + 24px);transform:translateY(-6px)}
+/* volando en el celular, sólo voz: arriba están el horizonte y los objetivos lejanos; abajo, el águila */
+.ag-touch.ag-phone.ag-flying .ag-place{display:none}
 .ag-phone .ag-place small{display:none}
 .ag-phone .ag-place-pill{min-width:0;padding:3px 12px 3px 4px;gap:4px}
 .ag-phone .ag-face-place{width:28px;height:28px;flex-basis:28px;border-width:2px}
@@ -85,6 +87,15 @@ export const CSS = /* css */ `
 .ag-missions-toggle{pointer-events:auto;border:3px solid #ffd43b;border-radius:999px;padding:4px 14px;font:inherit;font-weight:900;font-size:18px;color:#fff;
   background:#1b2a4a;box-shadow:0 4px 10px rgba(0,0,0,.25);cursor:pointer;touch-action:manipulation;min-height:44px;white-space:nowrap}
 .ag-missions-toggle.ag-on{background:#ffd43b;color:#1b2a4a}
+/* contador de estrellas (grande) + misiones como puntitos */
+.ag-missions-toggle{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
+.ag-starcount{font-size:1.25em;font-weight:900;display:block;color:#ffe066;text-shadow:0 1px 0 #7a5200}
+.ag-starcount.ag-bump{animation:ag-bump .4s cubic-bezier(.2,1.8,.4,1)}
+@keyframes ag-bump{0%{transform:scale(1)}40%{transform:scale(1.45)}100%{transform:scale(1)}}
+.ag-dots{display:flex;gap:2px;margin-top:3px}
+.ag-dots i{width:5px;height:5px;border-radius:50%;background:rgba(255,255,255,.35)}
+.ag-dots i.ag-on{background:#69db7c}
+.ag-missions-toggle.ag-on .ag-starcount{color:#1b2a4a;text-shadow:none}
 .ag-phone .ag-missions-toggle{font-size:15px;min-height:36px;padding:2px 10px}
 .ag-phone .ag-sound{width:34px;height:34px;font-size:15px}
 .ag-mcard{pointer-events:auto;position:relative;display:grid;grid-template-columns:1fr auto;align-items:center;justify-items:center;gap:6px 8px;width:100%;
