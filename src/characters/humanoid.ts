@@ -1,14 +1,14 @@
-// Humanoide rigueado: modelo Xbot (three.js examples, MIT) recoloreado por zonas (remera/pantalón/piel/zapatillas)
-// + cabeza propia (elipsoide con la foto proyectada al frente) + pelo simple, pegada al hueso Head.
+// Humanoide "muñeco" estilo caricatura, 100% procedural (sin assets externos):
+// - Esqueleto propio (THREE.Bone) con proporciones por contextura (hombre, mujer, nena de 4 años).
+// - Un solo SkinnedMesh por personaje con colores por vértice (remera, pantalón, piel, zapatillas, pelo):
+//   1 material compartido por todos => 2 draw calls por personaje (cuerpo + cara).
+// - Cara tipo "figurita": la foto recortada va en un disco apenas curvo pegado al frente plano de la cabeza.
+// - Animación procedural (idle/walk/run/jump/fall/wave + mirar arriba). setSpeed sincroniza el paso con la
+//   velocidad real: zancada = 4·pierna·sin(amplitud) => los pies no patinan.
 import * as THREE from 'three';
-import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { HumanoidAnim, HumanoidRig } from '../core/types';
-import { FACE, loadFace, nameBadge } from './face';
+import { FACE, loadFace } from './face';
 import type { HairStyle, Look } from './styles';
-
-const MODEL_URL = `${import.meta.env.BASE_URL}models/characters/xbot.glb`;
-const MODEL_HEIGHT = 1.806; // altura del Xbot en T-pose (m)
 
 /** Rig con extras que usan los NPC (no forman parte del contrato). */
 export interface HumanoidRigEx extends HumanoidRig {
@@ -18,484 +18,494 @@ export interface HumanoidRigEx extends HumanoidRig {
   readonly topY: number;
   readonly look: Look;
   readonly hasPhoto: boolean;
-  /** factor de actualización de la animación: los NPC lejanos se actualizan menos seguido */
+  setSpeed(metersPerSecond: number): void;
   setShadows(on: boolean): void;
 }
 
-// ---------------------------------------------------------------- base compartida
-// Zonas por vértice (según el hueso dominante y la altura en pose de bind)
-const R_SKIN = 0, R_TORSO = 1, R_UPPERARM_IN = 2, R_UPPERARM_OUT = 3, R_FOREARM = 4, R_PANTS = 5, R_LOWERLEG = 6, R_SHOES = 7, R_HIDDEN = 8;
-const N_REGIONS = 9;
-
-interface Base { gltf: GLTF; clips: Map<string, THREE.AnimationClip>; shell: THREE.BufferGeometry | null }
-let basePromise: Promise<Base> | null = null;
-
-function boneKey(name: string): string {
-  return name.replace(/^mixamorig:?/, '');
+// ---------------------------------------------------------------- proporciones
+interface Dims {
+  H: number; hs: number; rx: number; ry: number; rz: number;
+  leg: number; ankle: number; neck: number; torso: number;
+  hipW: number; shW: number; upArm: number; foreArm: number; hand: number;
+  rThigh: number; rShin: number; rUpArm: number; rForeArm: number; rNeck: number;
+  waistR: number; hipR: number; chestR: number; depth: number; footL: number;
 }
 
-function regionFor(bone: string, x: number, y: number): number {
-  if (/Hand|Thumb|Index|Middle|Ring|Pinky/.test(bone)) return R_SKIN;
-  if (/Head|Eye/.test(bone)) return R_HIDDEN; // la cabeza original se reemplaza por la nuestra
-  if (/Neck/.test(bone)) return R_SKIN;
-  if (/ForeArm/.test(bone)) return R_FOREARM;
-  if (/Arm$/.test(bone)) return Math.abs(x) > 0.3 ? R_UPPERARM_OUT : R_UPPERARM_IN;
-  if (/Shoulder|Spine/.test(bone)) return R_TORSO;
-  if (/Hips/.test(bone)) return y > 0.98 ? R_TORSO : R_PANTS;
-  if (/UpLeg/.test(bone)) return R_PANTS;
-  if (/Leg$/.test(bone)) return y > 0.12 ? R_LOWERLEG : R_SHOES;
-  if (/Foot|Toe/.test(bone)) return R_SHOES;
-  return R_TORSO;
+function dims(look: Look): Dims {
+  const H = look.heightM;
+  const kid = look.build === 'kid', woman = look.build === 'woman';
+  // cabeza (alto sin pelo): caricatura, más grande en la nena (≈3.3 cabezas) que en adultos (≈5)
+  const hs = (kid ? 0.29 : 0.195) * H * look.headScale;
+  const ry = hs / 2, rx = ry * (kid ? 0.9 : 0.84), rz = ry * 0.92;
+  const leg = (kid ? 0.33 : woman ? 0.46 : 0.45) * H; // cadera a piso
+  const neck = (kid ? 0.015 : 0.03) * H;
+  const torso = H - leg - neck - hs * 0.96;
+  const chub = kid ? 1.18 : 1;
+  return {
+    H, hs, rx, ry, rz, leg, ankle: 0.045 * H, neck, torso,
+    hipW: (kid ? 0.062 : woman ? 0.055 : 0.052) * H,
+    shW: (kid ? 0.118 : woman ? 0.1 : 0.118) * H,
+    upArm: (kid ? 0.15 : 0.17) * H, foreArm: (kid ? 0.13 : 0.155) * H, hand: (kid ? 0.03 : 0.026) * H,
+    rThigh: (kid ? 0.05 : woman ? 0.042 : 0.043) * H, rShin: (kid ? 0.04 : 0.032) * H,
+    rUpArm: (kid ? 0.033 : woman ? 0.026 : 0.03) * H * chub, rForeArm: (kid ? 0.029 : woman ? 0.022 : 0.025) * H * chub,
+    rNeck: (kid ? 0.045 : 0.034) * H,
+    waistR: (kid ? 0.115 : woman ? 0.085 : 0.095) * H, hipR: (kid ? 0.118 : woman ? 0.105 : 0.098) * H,
+    chestR: (kid ? 0.12 : woman ? 0.1 : 0.118) * H, depth: kid ? 0.82 : 0.68,
+    footL: (kid ? 0.13 : 0.14) * H,
+  };
 }
 
-function prepareBase(gltf: GLTF): Base {
-  gltf.scene.traverse((o) => {
-    const m = o as THREE.SkinnedMesh;
-    if (!m.isSkinnedMesh) return;
-    const g = m.geometry;
-    const si = g.getAttribute('skinIndex'), sw = g.getAttribute('skinWeight'), pos = g.getAttribute('position');
-    const region = new Float32Array(pos.count);
-    const bones = m.skeleton.bones.map((b) => boneKey(b.name));
-    for (let i = 0; i < pos.count; i++) {
-      let best = 0, bw = -1;
-      for (let k = 0; k < 4; k++) {
-        const w = sw.getComponent(i, k);
-        if (w > bw) { bw = w; best = si.getComponent(i, k); }
-      }
-      region[i] = regionFor(bones[best] ?? '', pos.getX(i), pos.getY(i));
+// ---------------------------------------------------------------- armado de geometría
+type Weights = [number, number, number]; // hueso a, hueso b, peso de b
+class Builder {
+  pos: number[] = []; nor: number[] = []; col: number[] = []; si: number[] = []; sw: number[] = []; idx: number[] = [];
+  add(g: THREE.BufferGeometry, m: THREE.Matrix4, color: (p: THREE.Vector3) => THREE.Color, w: (p: THREE.Vector3) => Weights) {
+    const P = g.getAttribute('position'), N = g.getAttribute('normal');
+    const nm = new THREE.Matrix3().getNormalMatrix(m);
+    const base = this.pos.length / 3;
+    const v = new THREE.Vector3(), n = new THREE.Vector3();
+    for (let i = 0; i < P.count; i++) {
+      v.fromBufferAttribute(P, i).applyMatrix4(m);
+      n.fromBufferAttribute(N, i).applyMatrix3(nm).normalize();
+      this.pos.push(v.x, v.y, v.z);
+      this.nor.push(n.x, n.y, n.z);
+      const c = color(v);
+      this.col.push(c.r, c.g, c.b);
+      const [a, b, t] = w(v);
+      this.si.push(a, b, 0, 0);
+      this.sw.push(1 - t, t, 0, 0);
     }
-    g.setAttribute('region', new THREE.BufferAttribute(region, 1));
-  });
-  const clips = new Map<string, THREE.AnimationClip>();
-  for (const c of gltf.animations) clips.set(c.name, c);
-  return { gltf, clips, shell: buildShell(gltf) };
-}
-
-/**
- * "Remera": envolvente suave del torso (el Xbot tiene pecho y panza con bochas). Se arma en espacio de bind
- * tomando, por rebanadas de altura, el contorno de los vértices del torso; se suaviza y se riguea
- * interpolando entre Hips/Spine/Spine1/Spine2 según la altura.
- */
-function buildShell(gltf: GLTF): THREE.BufferGeometry | null {
-  let skel: THREE.Skeleton | null = null;
-  const STEP = 0.025;
-  const slices = new Map<number, { x: number; z0: number; z1: number }>();
-  gltf.scene.traverse((o) => {
-    const m = o as THREE.SkinnedMesh;
-    if (!m.isSkinnedMesh) return;
-    skel ??= m.skeleton;
-    const g = m.geometry;
-    const si = g.getAttribute('skinIndex'), sw = g.getAttribute('skinWeight'), pos = g.getAttribute('position');
-    const names = m.skeleton.bones.map((b) => boneKey(b.name));
-    for (let i = 0; i < pos.count; i++) {
-      let best = 0, bw = -1;
-      for (let k = 0; k < 4; k++) { const w = sw.getComponent(i, k); if (w > bw) { bw = w; best = si.getComponent(i, k); } }
-      const bn = names[best] ?? '';
-      if (!/^(Hips|Spine|Spine1|Spine2)$/.test(bn) && !(/Shoulder/.test(bn) && Math.abs(pos.getX(i)) < 0.16)) continue;
-      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-      if (Math.abs(x) > 0.24) continue;
-      const k = Math.round(y / STEP);
-      const sl = slices.get(k) ?? { x: 0, z0: 1, z1: -1 };
-      sl.x = Math.max(sl.x, Math.abs(x)); sl.z0 = Math.min(sl.z0, z); sl.z1 = Math.max(sl.z1, z);
-      slices.set(k, sl);
-    }
-  });
-  if (!skel || slices.size < 6) return null;
-  const sk: THREE.Skeleton = skel;
-  const ks = [...slices.keys()].sort((a, b) => a - b);
-  const k0 = ks[0] + 1, k1 = ks[ks.length - 1] - 2;
-  const raw: { y: number; rx: number; rz: number; cz: number }[] = [];
-  for (let k = k0; k <= k1; k++) {
-    const sl = slices.get(k);
-    if (!sl) continue;
-    raw.push({ y: k * STEP, rx: sl.x, rz: (sl.z1 - sl.z0) / 2, cz: (sl.z1 + sl.z0) / 2 });
+    if (g.index) for (let i = 0; i < g.index.count; i++) this.idx.push(base + g.index.getX(i));
+    else for (let i = 0; i < P.count; i++) this.idx.push(base + i);
   }
-  // suavizado (envolvente: promedio con sesgo al máximo)
-  const prof = raw.map((r, i) => {
-    const win = raw.slice(Math.max(0, i - 2), i + 3);
-    const avg = (f: (q: typeof r) => number) => win.reduce((a, q) => a + f(q), 0) / win.length;
-    const mx = (f: (q: typeof r) => number) => Math.max(...win.map(f));
-    return { y: r.y, rx: (avg((q) => q.rx) + mx((q) => q.rx)) / 2 * 1.04 + 0.004, rz: (avg((q) => q.rz) + mx((q) => q.rz)) / 2 * 1.06 + 0.004, cz: avg((q) => q.cz) };
-  });
-  // menos "reloj de arena": mezclar con el promedio (torso más tubular, sirve para hombres, mujeres y chicos)
-  const mrx = prof.reduce((a, q) => a + q.rx, 0) / prof.length, mrz = prof.reduce((a, q) => a + q.rz, 0) / prof.length;
-  for (const q of prof) { q.rx = q.rx * 0.45 + mrx * 0.55; q.rz = Math.max(q.rz * 0.5 + mrz * 0.5, q.rz * 0.9); }
-  // cerrar arriba (hacia el cuello) con un domo
-  const last = prof[prof.length - 1];
-  for (const [dy, f] of [[0.025, 0.85], [0.045, 0.6]] as const) prof.push({ y: last.y + dy, rx: last.rx * f, rz: last.rz * f, cz: last.cz });
-  // huesos para el rigueo
-  sk.bones[0].parent?.updateWorldMatrix(true, true);
-  const rig = ['Hips', 'Spine', 'Spine1', 'Spine2'].map((n) => {
-    const idx = sk.bones.findIndex((b) => boneKey(b.name) === n);
-    const y = idx >= 0 ? sk.bones[idx].getWorldPosition(new THREE.Vector3()).y : 0;
-    return { idx, y };
-  }).filter((b) => b.idx >= 0).sort((a, b) => a.y - b.y);
-  const SEG = 28;
-  const P: number[] = [], SI: number[] = [], SW: number[] = [], RG: number[] = [], IDX: number[] = [];
-  prof.forEach((r) => {
-    // pesos: interpolar entre los dos huesos que encierran la altura
-    let a = rig[0], b = rig[0], t = 0;
-    for (let i = 0; i < rig.length - 1; i++) if (r.y >= rig[i].y) { a = rig[i]; b = rig[i + 1]; t = THREE.MathUtils.clamp((r.y - a.y) / (b.y - a.y), 0, 1); }
-    if (r.y >= rig[rig.length - 1].y) { a = b = rig[rig.length - 1]; t = 0; }
-    for (let j = 0; j <= SEG; j++) {
-      const th = (j / SEG) * Math.PI * 2 + Math.PI; // costura atrás
-      // sección: elipse un poco "cuadrada" al frente (pecho)
-      const c = Math.cos(th), s = Math.sin(th);
-      P.push(s * r.rx, r.y, r.cz + c * r.rz);
-      SI.push(a.idx, b.idx, 0, 0);
-      SW.push(1 - t, t, 0, 0);
-      RG.push(r.y > 0.94 ? R_TORSO : R_PANTS);
-    }
-  });
-  for (let i = 0; i < prof.length - 1; i++) for (let j = 0; j < SEG; j++) {
-    const a = i * (SEG + 1) + j, b = a + SEG + 1;
-    IDX.push(a, a + 1, b, b, a + 1, b + 1);
+  build(): THREE.BufferGeometry {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(this.si, 4));
+    g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(this.sw, 4));
+    g.setIndex(this.idx);
+    return g;
   }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
-  g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(SI, 4));
-  g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(SW, 4));
-  g.setAttribute('region', new THREE.Float32BufferAttribute(RG, 1));
-  g.setIndex(IDX);
+}
+
+/** Lathe duplica la costura; promediar normales en vértices coincidentes evita la línea visible. */
+function mergeSeam(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  const N = g.getAttribute('normal'), P = g.getAttribute('position');
+  const key = (i: number) => `${P.getX(i).toFixed(4)},${P.getY(i).toFixed(4)},${P.getZ(i).toFixed(4)}`;
+  const acc = new Map<string, THREE.Vector3>();
+  for (let i = 0; i < P.count; i++) {
+    const k = key(i);
+    const a = acc.get(k) ?? new THREE.Vector3();
+    a.x += N.getX(i); a.y += N.getY(i); a.z += N.getZ(i);
+    acc.set(k, a);
+  }
+  for (let i = 0; i < P.count; i++) { const a = acc.get(key(i))!.clone().normalize(); N.setXYZ(i, a.x, a.y, a.z); }
+  return g;
+}
+
+/** Cápsula afinada a lo largo de +Y desde 0 hasta len, radios r0 (abajo) y r1 (arriba), con anillos densos. */
+function capsule(r0: number, r1: number, len: number, radial = 12): THREE.BufferGeometry {
+  const pts: THREE.Vector2[] = [];
+  const cap = 5;
+  for (let i = 0; i <= cap; i++) { const a = -Math.PI / 2 + (i / cap) * (Math.PI / 2); pts.push(new THREE.Vector2(Math.max(1e-4, Math.cos(a) * r0), Math.sin(a) * r0)); }
+  const rings = 8;
+  for (let i = 1; i < rings; i++) { const t = i / rings; pts.push(new THREE.Vector2(r0 + (r1 - r0) * t, len * t)); }
+  for (let i = 0; i <= cap; i++) { const a = (i / cap) * (Math.PI / 2); pts.push(new THREE.Vector2(Math.max(1e-4, Math.cos(a) * r1), len + Math.sin(a) * r1)); }
+  const g = new THREE.LatheGeometry(pts, radial);
   g.computeVertexNormals();
-  return g;
+  return mergeSeam(g);
 }
 
-export function loadBase(): Promise<Base> {
-  if (!basePromise) basePromise = new GLTFLoader().loadAsync(MODEL_URL).then(prepareBase);
-  return basePromise;
+const M = () => new THREE.Matrix4();
+/** matriz que lleva el eje +Y de una cápsula desde `a` hacia `b` */
+function segMatrix(a: THREE.Vector3, b: THREE.Vector3): THREE.Matrix4 {
+  const d = b.clone().sub(a).normalize();
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d);
+  return M().compose(a, q, new THREE.Vector3(1, 1, 1));
+}
+function ellipsoidM(c: THREE.Vector3, sx: number, sy: number, sz: number, rx = 0): THREE.Matrix4 {
+  return M().compose(c, new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, 0, 0)), new THREE.Vector3(sx, sy, sz));
 }
 
-// ---------------------------------------------------------------- materiales
-function bodyMaterial(colors: THREE.Color[], joints: boolean): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: joints ? 0.6 : 0.85, metalness: 0 });
-  const uColors = { value: colors.map((c) => (joints ? c.clone().multiplyScalar(0.82) : c)) };
-  mat.onBeforeCompile = (sh) => {
-    sh.uniforms.uRegionColors = uColors;
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float region;\nvarying float vRegion;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRegion = region;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', `#include <common>\nuniform vec3 uRegionColors[${N_REGIONS}];\nvarying float vRegion;`)
-      .replace('#include <color_fragment>', '#include <color_fragment>\nif (vRegion > 7.5) discard;\ndiffuseColor.rgb *= uRegionColors[int(vRegion + 0.5)];');
+// ---------------------------------------------------------------- pelo (en coordenadas de cabeza unitaria; frente = -Z)
+interface HairPart { g: THREE.BufferGeometry; m: THREE.Matrix4; tie?: boolean }
+function hairParts(style: HairStyle, beard: boolean): HairPart[] {
+  const out: HairPart[] = [];
+  const I = M();
+  // casquete: esfera cortada por un plano inclinado (borde limpio): alto en la frente, bajo en la nuca
+  const cap = (r: number, tiltDeg = 36, lenDeg = 89) => {
+    const g = new THREE.SphereGeometry(r, 32, 16, 0, Math.PI * 2, 0, THREE.MathUtils.degToRad(lenDeg));
+    g.rotateX(THREE.MathUtils.degToRad(tiltDeg));
+    return g;
   };
-  mat.customProgramCacheKey = () => 'humanoid-region';
-  mat.userData.regionColors = uColors;
-  return mat;
-}
-
-// ---------------------------------------------------------------- cabeza
-const HEAD_SEG = { w: 40, h: 28 };
-
-/** Esfera unitaria deformada a cabeza (mandíbula más angosta, cara un poco plana) con UV planar frontal. */
-function headGeometry(): THREE.BufferGeometry {
-  const g = new THREE.SphereGeometry(1, HEAD_SEG.w, HEAD_SEG.h);
-  const pos = g.getAttribute('position');
-  const uv = g.getAttribute('uv');
-  const faceW = new Float32Array(pos.count);
-  // mapa de la foto: el óvalo (ancho 344 px) cubre ~±0.86 del ancho de la cabeza; ojos ≈ ecuador
-  const kx = (FACE.a / FACE.size) / 0.8; // u por unidad de x
-  const ovalTop = 0.9, ovalBottom = -0.92; // ny que cubre el óvalo (frente .. mentón)
-  const ky = (2 * FACE.b / FACE.size) / (ovalTop - ovalBottom);
-  const ny0 = (ovalTop + ovalBottom) / 2;
-  const vCenter = 1 - FACE.cy / FACE.size;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    uv.setXY(i, 0.5 + x * kx, vCenter + (y - ny0) * ky);
-    faceW[i] = THREE.MathUtils.smoothstep(z, 0.05, 0.4);
-    // deformar: mandíbula angosta, mentón un poco adelante, cara apenas plana, nuca redonda
-    let nx = x, ny = y, nz = z;
-    if (y < 0) {
-      const t = -y;
-      nx *= 1 - 0.22 * t * t;
-      nz *= 1 - 0.12 * t * t;
-      if (z > 0) nz += 0.06 * t;
-    }
-    if (z > 0) nz *= 0.93;
-    pos.setXYZ(i, nx, ny, nz);
-  }
-  g.setAttribute('faceW', new THREE.BufferAttribute(faceW, 1));
-  g.computeVertexNormals();
-  return g;
-}
-let headGeoShared: THREE.BufferGeometry | null = null;
-
-function headMaterial(skin: THREE.Color, tex: THREE.Texture): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({ color: skin, map: tex, roughness: 0.92 });
-  mat.onBeforeCompile = (sh) => {
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float faceW;\nvarying float vFaceW;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFaceW = faceW;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vFaceW;')
-      .replace('#include <map_fragment>', `
-#ifdef USE_MAP
-  vec4 faceTexel = texture2D( map, vMapUv );
-  diffuseColor.rgb = mix( diffuseColor.rgb, faceTexel.rgb, faceTexel.a * vFaceW );
-#endif`)
-      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-#ifdef USE_MAP
-  totalEmissiveRadiance += faceTexel.rgb * faceTexel.a * vFaceW * 0.22;
-#endif`);
-  };
-  mat.customProgramCacheKey = () => 'humanoid-head';
-  return mat;
-}
-
-/** Recorta una esfera dejando solo los triángulos que cumplen keep(centro). */
-function sphereCut(r: number, keep: (c: THREE.Vector3) => boolean, wSeg = 56, hSeg = 36): THREE.BufferGeometry {
-  const g = new THREE.SphereGeometry(r, wSeg, hSeg).toNonIndexed();
-  const p = g.getAttribute('position');
-  const out: number[] = [];
-  const c = new THREE.Vector3();
-  for (let i = 0; i < p.count; i += 3) {
-    c.set(0, 0, 0);
-    for (let k = 0; k < 3; k++) c.x += p.getX(i + k) / 3, c.y += p.getY(i + k) / 3, c.z += p.getZ(i + k) / 3;
-    if (!keep(c.clone().divideScalar(r))) continue;
-    for (let k = 0; k < 3; k++) out.push(p.getX(i + k), p.getY(i + k), p.getZ(i + k));
-  }
-  const ng = new THREE.BufferGeometry();
-  ng.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
-  ng.computeVertexNormals();
-  return ng;
-}
-
-type HairPart = { geo: THREE.BufferGeometry; tie?: boolean };
-const hairCache = new Map<HairStyle, HairPart[]>();
-
-function ellipsoid(sx: number, sy: number, sz: number, x: number, y: number, z: number, rx = 0): THREE.BufferGeometry {
-  const g = new THREE.SphereGeometry(1, 18, 12);
-  g.scale(sx, sy, sz);
-  if (rx) g.rotateX(rx);
-  g.translate(x, y, z);
-  return g;
-}
-
-/** Geometrías de pelo en coordenadas de cabeza unitaria (cara hacia +Z). */
-function hairGeometries(style: HairStyle): HairPart[] {
-  const hit = hairCache.get(style);
-  if (hit) return hit;
-  // línea del pelo: alta en la frente, baja en la nuca
-  const line = (front: number, back: number) => (c: THREE.Vector3) => {
-    const t = THREE.MathUtils.smoothstep(c.z, -0.45, 0.35); // 0 = nuca, 1 = frente
-    // patillas: a los costados baja un poco
-    const side = Math.abs(c.x) > 0.75 && c.z < 0.35 ? -0.18 : 0;
-    return c.y > THREE.MathUtils.lerp(back, front, t) + side;
-  };
-  const gs: HairPart[] = [];
-  const push = (geo: THREE.BufferGeometry, tie = false) => gs.push({ geo, tie });
+  const seg = (r: number, phi0: number, phiL: number, th0: number, thL: number) => new THREE.SphereGeometry(r, 28, 12, phi0, phiL, th0, thL);
+  const sph = (r = 1) => new THREE.SphereGeometry(r, 16, 12);
   switch (style) {
     case 'bald':
-      push(sphereCut(1.04, (c) => c.y < 0.15 && c.y > -0.45 && c.z < -0.1));
+      out.push({ g: seg(1.035, 0.2, Math.PI - 0.4, Math.PI * 0.45, Math.PI * 0.22), m: I });
       break;
     case 'short':
-      push(sphereCut(1.07, line(0.6, -0.5)));
+      out.push({ g: cap(1.07), m: I });
       break;
     case 'curly': {
-      push(sphereCut(1.06, line(0.6, -0.45)));
-      for (let i = 0; i < 26; i++) {
-        const th = (i / 26) * Math.PI * 2 * 3.1, ph = 0.25 + (i % 7) * 0.17;
-        const v = new THREE.Vector3(Math.sin(ph * 2.2) * Math.cos(th), Math.cos(ph * 2.2), Math.sin(ph * 2.2) * Math.sin(th));
-        if (v.z > 0.45 && v.y < 0.75) continue;
-        push(ellipsoid(0.26, 0.26, 0.26, v.x * 1.03, v.y * 1.03, v.z * 1.03));
+      out.push({ g: cap(1.06), m: I });
+      for (let i = 0; i < 30; i++) {
+        const th = 0.15 + (i % 6) * 0.2, ph = (i / 30) * Math.PI * 2 * 5;
+        const v = new THREE.Vector3(Math.sin(th * 2) * Math.cos(ph), Math.cos(th * 2), Math.sin(th * 2) * Math.sin(ph));
+        if (v.z < -0.35 && v.y < 0.7) continue; // no tapar la frente
+        if (v.y < 0.05) continue;
+        out.push({ g: sph(0.2), m: M().makeTranslation(v.x * 1.04, v.y * 1.04, v.z * 1.04) });
       }
       break;
     }
     case 'long':
-      push(sphereCut(1.07, line(0.6, -0.2)));
-      push(ellipsoid(0.98, 1.25, 0.5, 0, -0.75, -0.55)); // melena atrás
-      push(ellipsoid(0.3, 0.95, 0.42, -0.86, -0.45, -0.1)); // mechones a los costados
-      push(ellipsoid(0.3, 0.95, 0.42, 0.86, -0.45, -0.1));
+      out.push({ g: cap(1.08, 36, 90), m: I });
+      out.push({ g: seg(1.1, -0.08, Math.PI + 0.16, Math.PI * 0.3, Math.PI * 0.5), m: I }); // laterales y nuca
+      out.push({ g: sph(), m: ellipsoidM(new THREE.Vector3(0, -0.95, 0.5), 0.98, 1.05, 0.5) }); // melena atrás
+      break;
+    case 'bob':
+      out.push({ g: cap(1.09, 36, 90), m: I });
+      out.push({ g: seg(1.12, -0.1, Math.PI + 0.2, Math.PI * 0.28, Math.PI * 0.46), m: I });
       break;
     case 'ponytail':
-      push(sphereCut(1.07, line(0.6, -0.45)));
-      push(ellipsoid(0.3, 0.75, 0.3, 0, -0.15, -1.25, -0.5)); // colita
-      push(ellipsoid(0.2, 0.16, 0.2, 0, 0.32, -1.02), true); // gomita
+      out.push({ g: cap(1.07), m: I });
+      out.push({ g: sph(), m: ellipsoidM(new THREE.Vector3(0, -0.25, 1.2), 0.3, 0.68, 0.3, 0.45) });
+      out.push({ g: sph(0.19), m: M().makeTranslation(0, 0.25, 1.03), tie: true });
       break;
     case 'pigtails':
-      push(sphereCut(1.07, line(0.6, -0.45)));
+      out.push({ g: cap(1.08), m: I });
       for (const s of [-1, 1]) {
-        push(ellipsoid(0.3, 0.62, 0.3, s * 1.15, -0.35, -0.2));
-        push(ellipsoid(0.17, 0.14, 0.17, s * 1.02, 0.12, -0.2), true);
+        out.push({ g: sph(), m: ellipsoidM(new THREE.Vector3(s * 1.14, -0.32, 0.25), 0.3, 0.6, 0.3) });
+        out.push({ g: sph(0.17), m: M().makeTranslation(s * 1.0, 0.1, 0.22), tie: true });
       }
       break;
     case 'bun':
-      push(sphereCut(1.07, line(0.6, -0.4)));
-      push(ellipsoid(0.42, 0.38, 0.42, 0, 0.85, -0.55));
+      out.push({ g: cap(1.07), m: I });
+      out.push({ g: sph(0.42), m: M().makeTranslation(0, 0.86, 0.55) });
       break;
   }
-  hairCache.set(style, gs);
-  return gs;
-}
-
-function buildHead(look: Look, skin: THREE.Color, faceTex: THREE.Texture, shadows: boolean): THREE.Group {
-  const head = new THREE.Group();
-  head.name = 'head';
-  if (!headGeoShared) headGeoShared = headGeometry();
-  const face = new THREE.Mesh(headGeoShared, headMaterial(skin, faceTex));
-  face.castShadow = shadows;
-  head.add(face);
-  // orejas
-  const earMat = new THREE.MeshStandardMaterial({ color: skin.clone().multiplyScalar(0.92), roughness: 0.8 });
-  for (const s of [-1, 1]) {
-    const ear = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), earMat);
-    ear.scale.set(0.12, 0.24, 0.18);
-    ear.position.set(s * 0.97, 0.02, -0.08);
-    head.add(ear);
+  if (beard) {
+    // barba: banda alrededor de la mandíbula (adelante y costados); la foto cubre el centro
+    out.push({ g: new THREE.SphereGeometry(1.045, 28, 10, Math.PI - 0.55, Math.PI + 1.1, Math.PI * 0.56, Math.PI * 0.4), m: I });
   }
-  const hairMat = new THREE.MeshStandardMaterial({ color: look.hair, roughness: 0.9 });
-  const tieMat = new THREE.MeshStandardMaterial({ color: look.shirt, roughness: 0.5 });
-  for (const part of hairGeometries(look.hairStyle)) {
-    const m = new THREE.Mesh(part.geo, part.tie ? tieMat : hairMat);
-    m.castShadow = shadows;
-    head.add(m);
-  }
-  return head;
+  return out;
 }
 
-// ---------------------------------------------------------------- poses procedurales
-const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _q3 = new THREE.Quaternion();
-
-/** Rota `bone` (en espacio mundo) para que el segmento bone->child apunte a `dir` (mundo). Mezcla con peso w. */
-function aim(bone: THREE.Object3D, child: THREE.Object3D, dir: THREE.Vector3, w: number) {
-  if (w <= 0.001) return;
-  bone.updateWorldMatrix(true, true);
-  bone.getWorldPosition(_v1);
-  child.getWorldPosition(_v2);
-  _v2.sub(_v1).normalize();
-  _q1.setFromUnitVectors(_v2, dir);
-  bone.getWorldQuaternion(_q2);
-  _q1.multiply(_q2); // rotación mundo deseada
-  bone.parent!.getWorldQuaternion(_q3);
-  _q3.invert().multiply(_q1);
-  bone.quaternion.slerp(_q3, w);
-  bone.updateWorldMatrix(false, true);
+// ---------------------------------------------------------------- material compartido
+let bodyMat: THREE.MeshStandardMaterial | null = null;
+function sharedBodyMat() {
+  bodyMat ??= new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0 });
+  return bodyMat;
 }
 
-/** Aplica una rotación extra (eje en mundo) a un hueso. */
-function rotateWorld(bone: THREE.Object3D, axis: THREE.Vector3, angle: number) {
-  if (Math.abs(angle) < 1e-4) return;
-  bone.updateWorldMatrix(true, false);
-  _q1.setFromAxisAngle(axis, angle);
-  bone.getWorldQuaternion(_q2);
-  _q1.multiply(_q2);
-  bone.parent!.getWorldQuaternion(_q3);
-  bone.quaternion.copy(_q3.invert().multiply(_q1));
-  bone.updateWorldMatrix(false, true);
+// ---------------------------------------------------------------- poses
+// índice 0 = izquierda (-X), 1 = derecha (+X). Personaje mirando a -Z. En reposo todas las rotaciones son 0.
+// x>0 en pierna/brazo => hacia adelante; x<0 en rodilla => flexiona. z: brazo izq. afuera = z<0, der. afuera = z>0.
+interface Pose {
+  hipY: number; hipX: number; hipZ: number; hipYaw: number;
+  chestX: number; chestZ: number; chestYaw: number; neckX: number; headX: number; headZ: number;
+  ulX: number[]; ulZ: number[]; llX: number[]; ftX: number[]; uaX: number[]; uaZ: number[]; faX: number[]; faZ: number[];
+}
+const NUM_KEYS = ['hipY', 'hipX', 'hipZ', 'hipYaw', 'chestX', 'chestZ', 'chestYaw', 'neckX', 'headX', 'headZ'] as const;
+const ARR_KEYS = ['ulX', 'ulZ', 'llX', 'ftX', 'uaX', 'uaZ', 'faX', 'faZ'] as const;
+const zeroPose = (): Pose => ({
+  hipY: 0, hipX: 0, hipZ: 0, hipYaw: 0, chestX: 0, chestZ: 0, chestYaw: 0, neckX: 0, headX: 0, headZ: 0,
+  ulX: [0, 0], ulZ: [0, 0], llX: [0, 0], ftX: [0, 0], uaX: [0, 0], uaZ: [0, 0], faX: [0, 0], faZ: [0, 0],
+});
+function clearPose(p: Pose) {
+  for (const k of NUM_KEYS) p[k] = 0;
+  for (const k of ARR_KEYS) { p[k][0] = 0; p[k][1] = 0; }
+}
+function addPose(acc: Pose, p: Pose, w: number) {
+  for (const k of NUM_KEYS) acc[k] += p[k] * w;
+  for (const k of ARR_KEYS) { acc[k][0] += p[k][0] * w; acc[k][1] += p[k][1] * w; }
+}
+function scalePose(p: Pose, s: number) {
+  for (const k of NUM_KEYS) p[k] *= s;
+  for (const k of ARR_KEYS) { p[k][0] *= s; p[k][1] *= s; }
 }
 
 // ---------------------------------------------------------------- construcción
+const STATES: HumanoidAnim[] = ['idle', 'walk', 'run', 'jump', 'fall', 'wave'];
+
 export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?: number } = {}): Promise<HumanoidRigEx> {
   const shadows = opts.shadows ?? true;
-  const [base, face] = await Promise.all([loadBase(), loadFace(look.id, look.skin, look.photo, opts.seed ?? 0)]);
-  const model = cloneSkinned(base.gltf.scene) as THREE.Object3D;
-  const skin = face.skin ?? new THREE.Color(look.skin);
-  // colores por zona
-  const C = (h: string) => new THREE.Color(h);
-  const shirt = C(look.shirt), pants = C(look.pants);
-  const colors: THREE.Color[] = [];
-  colors[R_SKIN] = skin;
-  colors[R_TORSO] = shirt;
-  colors[R_UPPERARM_IN] = shirt;
-  colors[R_UPPERARM_OUT] = look.sleeves === 'long' ? shirt : skin;
-  colors[R_FOREARM] = look.sleeves === 'long' ? shirt : skin;
-  colors[R_PANTS] = pants;
-  colors[R_LOWERLEG] = look.legs === 'long' ? pants : skin;
-  colors[R_SHOES] = C(look.shoes);
-  colors[R_HIDDEN] = skin;
-  const surfMat = bodyMaterial(colors, false), jointMat = bodyMaterial(colors, true);
+  const face = await loadFace(look.id, look.skin, look.photo, opts.seed ?? 0);
+  const D = dims(look);
+  // piel: la muestreada de la foto, mezclada con la de styles.ts y un poco más clara (la cara tiene algo de brillo propio)
+  const skin = face.skin ? face.skin.clone().lerp(new THREE.Color(look.skin), 0.5).offsetHSL(0, 0, 0.04) : new THREE.Color(look.skin);
+  const shirt = new THREE.Color(look.shirt), pants = new THREE.Color(look.pants);
+  const shoes = new THREE.Color(look.shoes), hair = new THREE.Color(look.hair);
+  const tie = new THREE.Color(look.shirt).offsetHSL(0, 0.1, 0.1);
 
-  const bones = new Map<string, THREE.Bone>();
-  model.traverse((o) => {
-    if ((o as THREE.Bone).isBone) bones.set(boneKey(o.name), o as THREE.Bone);
-    const m = o as THREE.SkinnedMesh;
-    if (m.isSkinnedMesh) {
-      m.material = /Joints/i.test(m.name) ? jointMat : surfMat;
-      m.castShadow = shadows;
-      m.receiveShadow = false;
-      m.frustumCulled = false; // el bounding de skinned meshes no sigue la animación; el culling lo hacen los NPC por distancia
-    }
-  });
-  // remera suave encima del torso
-  if (base.shell) {
-    let surf: THREE.SkinnedMesh | null = null;
-    model.traverse((o) => { if ((o as THREE.SkinnedMesh).isSkinnedMesh && !/Joints/i.test(o.name)) surf = o as THREE.SkinnedMesh; });
-    const sm = surf as THREE.SkinnedMesh | null;
-    if (sm) {
-      const shell = new THREE.SkinnedMesh(base.shell, surfMat);
-      shell.frustumCulled = false;
-      shell.castShadow = shadows;
-      sm.parent!.add(shell);
-      shell.position.copy(sm.position); shell.quaternion.copy(sm.quaternion); shell.scale.copy(sm.scale);
-      shell.bind(sm.skeleton, sm.bindMatrix);
-    }
-  }
-  const B = (n: string) => {
-    const b = bones.get(n);
-    if (!b) throw new Error(`humanoide: falta hueso ${n}`);
+  // --- esqueleto
+  const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+  const shY = D.leg + D.torso * 0.86, hipJY = D.leg - 0.02 * D.H;
+  const J = {
+    hips: V(0, D.leg, 0),
+    chest: V(0, D.leg + D.torso * 0.5, 0),
+    neck: V(0, D.leg + D.torso, 0),
+    head: V(0, D.leg + D.torso + D.neck, 0),
+    sh: [V(-D.shW, shY, 0), V(D.shW, shY, 0)],
+    el: [V(-D.shW, shY - D.upArm, 0), V(D.shW, shY - D.upArm, 0)],
+    wr: [V(-D.shW, shY - D.upArm - D.foreArm, 0), V(D.shW, shY - D.upArm - D.foreArm, 0)],
+    hp: [V(-D.hipW, hipJY, 0), V(D.hipW, hipJY, 0)],
+    kn: [V(-D.hipW, D.ankle + (hipJY - D.ankle) * 0.5, 0), V(D.hipW, D.ankle + (hipJY - D.ankle) * 0.5, 0)],
+    an: [V(-D.hipW, D.ankle, 0), V(D.hipW, D.ankle, 0)],
+  };
+  const bones: THREE.Bone[] = [];
+  const mk = (name: string, world: THREE.Vector3, parent: THREE.Bone | null, parentWorld: THREE.Vector3 | null) => {
+    const b = new THREE.Bone();
+    b.name = name;
+    b.position.copy(parentWorld ? world.clone().sub(parentWorld) : world);
+    parent?.add(b);
+    bones.push(b);
     return b;
   };
+  const bHips = mk('hips', J.hips, null, null);
+  const bChest = mk('chest', J.chest, bHips, J.hips);
+  const bNeck = mk('neck', J.neck, bChest, J.chest);
+  const bHead = mk('head', J.head, bNeck, J.neck);
+  const bUA: THREE.Bone[] = [], bFA: THREE.Bone[] = [], bHand: THREE.Bone[] = [];
+  const bUL: THREE.Bone[] = [], bLL: THREE.Bone[] = [], bFt: THREE.Bone[] = [];
+  for (const i of [0, 1]) {
+    bUA[i] = mk(`upperArm${i}`, J.sh[i], bChest, J.chest);
+    bFA[i] = mk(`foreArm${i}`, J.el[i], bUA[i], J.sh[i]);
+    bHand[i] = mk(`hand${i}`, J.wr[i], bFA[i], J.el[i]);
+    bUL[i] = mk(`upLeg${i}`, J.hp[i], bHips, J.hips);
+    bLL[i] = mk(`leg${i}`, J.kn[i], bUL[i], J.hp[i]);
+    bFt[i] = mk(`foot${i}`, J.an[i], bLL[i], J.kn[i]);
+  }
+  const bi = (b: THREE.Bone) => bones.indexOf(b);
+  const rigid = (b: THREE.Bone) => (): Weights => [bi(b), bi(b), 0];
+  const solid = (c: THREE.Color) => () => c;
 
-  // --- cabeza propia pegada al hueso Head (calculada en pose de reposo, modelo sin escalar mirando a +Z)
-  model.updateMatrixWorld(true);
-  const headBone = B('Head'), topBone = B('HeadTop_End');
-  const pHead = headBone.getWorldPosition(new THREE.Vector3());
-  const pTop = topBone.getWorldPosition(new THREE.Vector3());
-  const baseH = pTop.y - pHead.y; // ~0.2 m
-  const ry = baseH * 0.62 * look.headScale;
-  const rx = ry * 0.8, rz = ry * 0.88;
-  // centro: el mentón queda donde estaba el original (la cabeza crece hacia arriba)
-  const center = new THREE.Vector3(pHead.x, pHead.y + baseH * 0.32 + (ry - baseH * 0.62) * 0.75, pHead.z + baseH * 0.08);
-  const head = buildHead(look, skin, face.texture, shadows);
-  const desired = new THREE.Matrix4().compose(center, new THREE.Quaternion(), new THREE.Vector3(rx, ry, rz));
-  const local = headBone.matrixWorld.clone().invert().multiply(desired);
-  local.decompose(head.position, head.quaternion, head.scale);
-  headBone.add(head);
-  const topModel = center.y + ry * 1.07;
-
-  // --- cartelito con el nombre si todavía no hay foto real
-  if (look.photo && !face.photo && look.label) {
-    const chest = B('Spine2');
-    const badge = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.1), new THREE.MeshStandardMaterial({ map: nameBadge(look.name), roughness: 0.7 }));
-    const pChest = chest.getWorldPosition(new THREE.Vector3());
-    const m = new THREE.Matrix4().compose(new THREE.Vector3(pChest.x + 0.06, pChest.y + 0.02, pChest.z + 0.165), new THREE.Quaternion(), new THREE.Vector3(1, 1, 1));
-    chest.matrixWorld.clone().invert().multiply(m).decompose(badge.position, badge.quaternion, badge.scale);
-    chest.add(badge);
+  // --- malla
+  const B = new Builder();
+  // torso torneado (cadera -> cintura -> pecho -> hombros -> cuello), achatado adelante/atrás
+  const yb = D.leg - 0.07 * D.H, yTop = D.leg + D.torso + D.neck * 0.3;
+  const prof = new THREE.SplineCurve([
+    new THREE.Vector2(0.0001, yb),
+    new THREE.Vector2(D.hipR * 0.75, yb + 0.012 * D.H),
+    new THREE.Vector2(D.hipR, D.leg),
+    new THREE.Vector2(D.waistR, D.leg + 0.3 * D.torso),
+    new THREE.Vector2(D.chestR, D.leg + 0.66 * D.torso),
+    new THREE.Vector2(D.chestR * 0.93, D.leg + 0.86 * D.torso),
+    new THREE.Vector2(D.rNeck * 1.6, D.leg + 0.98 * D.torso),
+    new THREE.Vector2(0.0001, yTop),
+  ]).getPoints(26);
+  const torsoG = new THREE.LatheGeometry(prof, 20);
+  torsoG.scale(1, 1, D.depth);
+  torsoG.computeVertexNormals();
+  mergeSeam(torsoG);
+  const beltY = D.leg + 0.16 * D.torso;
+  B.add(torsoG, M(), (p) => (p.y < beltY ? pants : shirt), (p) => {
+    const t = THREE.MathUtils.smoothstep(p.y, D.leg + 0.22 * D.torso, D.leg + 0.5 * D.torso);
+    return [bi(bHips), bi(bChest), t];
+  });
+  // cuello
+  B.add(capsule(D.rNeck, D.rNeck * 0.95, D.neck + D.ry * 0.5, 10), M().makeTranslation(0, J.neck.y - D.neck * 0.6, 0), solid(skin), (p) => {
+    const t = THREE.MathUtils.smoothstep(p.y, J.neck.y, J.head.y);
+    return [bi(bNeck), bi(bHead), t];
+  });
+  for (const i of [0, 1]) {
+    // piernas
+    const legCol = look.legs === 'shorts' ? skin : pants;
+    const kneeT = (p: THREE.Vector3) => 1 - THREE.MathUtils.smoothstep(p.y, J.kn[i].y - D.rShin * 0.6, J.kn[i].y + D.rShin * 0.6);
+    B.add(capsule(D.rThigh * 0.92, D.rThigh * 1.05, J.hp[i].y - J.kn[i].y), segMatrix(J.kn[i], J.hp[i]), solid(pants), rigid(bUL[i]));
+    B.add(capsule(D.rShin * 0.85, D.rShin, J.kn[i].y - J.an[i].y), segMatrix(J.an[i], J.kn[i]),
+      (p) => (p.y > J.kn[i].y - 0.02 * D.H ? pants : legCol), (p) => [bi(bUL[i]), bi(bLL[i]), kneeT(p)]);
+    // zapatilla: elipsoide alargado hacia adelante (-Z), apoyado en y=0
+    const fl = D.footL, fh = D.ankle * 1.25, fw = D.rShin * 1.25;
+    B.add(new THREE.SphereGeometry(1, 14, 10), M().compose(V(J.an[i].x, fh * 0.55, -fl * 0.28), new THREE.Quaternion(), V(fw, fh * 0.62, fl * 0.55)), solid(shoes), rigid(bFt[i]));
+    // brazos
+    const sleeve = look.sleeves === 'long';
+    const elbowT = (p: THREE.Vector3) => 1 - THREE.MathUtils.smoothstep(p.y, J.el[i].y - D.rUpArm * 0.6, J.el[i].y + D.rUpArm * 0.6);
+    const cutY = J.sh[i].y - D.upArm * 0.5;
+    B.add(capsule(D.rUpArm * 0.92, D.rUpArm * 1.05, D.upArm), segMatrix(J.el[i], J.sh[i]), (p) => (sleeve || p.y > cutY ? shirt : skin), rigid(bUA[i]));
+    B.add(capsule(D.rForeArm * 0.85, D.rForeArm, D.foreArm), segMatrix(J.wr[i], J.el[i]),
+      (p) => (sleeve && p.y > J.wr[i].y + 0.012 * D.H ? shirt : skin), (p) => [bi(bUA[i]), bi(bFA[i]), elbowT(p)]);
+    if (!sleeve) {
+      // manga corta: anillo un poco más ancho
+      B.add(capsule(D.rUpArm * 1.16, D.rUpArm * 1.2, D.upArm * 0.42), segMatrix(V(J.sh[i].x, cutY, 0), J.sh[i]), solid(shirt), rigid(bUA[i]));
+    }
+    B.add(new THREE.SphereGeometry(1, 12, 10), M().compose(V(J.wr[i].x, J.wr[i].y - D.hand * 0.75, 0), new THREE.Quaternion(), V(D.hand * 0.75, D.hand * 1.05, D.hand * 0.85)), solid(skin), rigid(bHand[i]));
+  }
+  // cabeza: elipsoide con el frente aplanado para apoyar la "figurita"
+  const C = V(0, J.head.y + D.ry * 0.86, 0);
+  const FRONT = 0.62;
+  const headG = new THREE.SphereGeometry(1, 30, 22);
+  {
+    const p = headG.getAttribute('position');
+    for (let i = 0; i < p.count; i++) {
+      let x = p.getX(i), z = p.getZ(i);
+      const y = p.getY(i);
+      if (y < 0) { const t = -y; x *= 1 - 0.18 * t * t; z *= 1 - 0.1 * t * t; }
+      if (z < 0) z *= FRONT + (1 - FRONT) * Math.min(1, Math.abs(x) * 1.2) ** 3;
+      p.setXYZ(i, x, y, z);
+    }
+    headG.computeVertexNormals();
+  }
+  const headM = M().compose(C, new THREE.Quaternion(), V(D.rx, D.ry, D.rz));
+  B.add(headG, headM, solid(skin), rigid(bHead));
+  for (const s of [-1, 1]) {
+    B.add(new THREE.SphereGeometry(1, 10, 8), headM.clone().multiply(ellipsoidM(V(s * 0.98, -0.06, 0.08), 0.13, 0.22, 0.16)), solid(skin), rigid(bHead));
+  }
+  for (const part of hairParts(look.hairStyle, look.beard)) {
+    // aplicar el mismo aplanado del frente que la cabeza (el pelo/barba no tapan la figurita)
+    const g = part.g.clone().applyMatrix4(part.m);
+    const p = g.getAttribute('position');
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i), z = p.getZ(i);
+      if (z < 0) p.setZ(i, z * (FRONT + (1 - FRONT) * Math.min(1, Math.abs(x) * 1.2) ** 3));
+    }
+    g.computeVertexNormals();
+    B.add(g, headM, solid(part.tie ? tie : hair), rigid(bHead));
   }
 
-  // --- escala y orientación: pies en y=0, mirando a -Z
-  const s = look.heightM / topModel;
-  model.scale.setScalar(s);
-  model.rotation.y = Math.PI;
+  const body = new THREE.SkinnedMesh(B.build(), sharedBodyMat());
+  body.name = 'body';
+  body.castShadow = shadows;
   const root = new THREE.Group();
   root.name = `humanoid-${look.id}`;
-  root.add(model);
+  root.add(body);
+  root.add(bHips);
+  root.updateMatrixWorld(true);
+  body.bind(new THREE.Skeleton(bones));
+  body.boundingSphere = new THREE.Sphere(V(0, D.H * 0.5, 0), D.H * 0.85);
 
-  // lado del brazo derecho en espacio del modelo
-  const sideR = Math.sign(B('RightArm').getWorldPosition(new THREE.Vector3()).x) || -1;
-
-  // --- animación
-  const mixer = new THREE.AnimationMixer(model);
-  const actions = new Map<string, THREE.AnimationAction>();
-  for (const name of ['idle', 'walk', 'run']) {
-    const clip = base.clips.get(name);
-    if (clip) actions.set(name, mixer.clipAction(clip));
+  // --- cara "figurita": disco apenas curvo pegado al frente de la cabeza (hijo del hueso head)
+  {
+    const k = ((look.build === 'kid' ? 1.42 : 1.3) * D.ry) / (FACE.chinY - FACE.browY); // metros por píxel de textura
+    const size = FACE.size * k;
+    const chinY = C.y - 0.93 * D.ry;
+    const centerY = chinY + (FACE.chinY - FACE.size / 2) * k;
+    const g = new THREE.PlaneGeometry(size, size, 28, 28);
+    const p = g.getAttribute('position');
+    // pegada a la superficie del frente de la cabeza (misma deformación que headG) + un pelito hacia afuera
+    const lift = 0.009 * D.H;
+    for (let i = 0; i < p.count; i++) {
+      const u = -p.getX(i) / D.rx; // (se gira 180° después)
+      const v = (centerY + p.getY(i) - C.y) / D.ry;
+      const jaw = v < 0 ? 1 - 0.18 * v * v : 1;
+      const x0 = u / jaw;
+      let z0 = Math.sqrt(Math.max(0, 1 - x0 * x0 - v * v));
+      if (v < 0) z0 *= 1 - 0.1 * v * v;
+      z0 *= FRONT + (1 - FRONT) * Math.min(1, Math.abs(u) * 1.2) ** 3;
+      p.setZ(i, z0 * D.rz + lift);
+    }
+    g.rotateY(Math.PI); // mirar hacia -Z
+    g.computeVertexNormals();
+    const mat = new THREE.MeshStandardMaterial({
+      map: face.texture, alphaTest: 0.5, roughness: 0.85,
+      emissive: 0xffffff, emissiveMap: face.texture, emissiveIntensity: 0.08,
+    });
+    mat.alphaToCoverage = true;
+    const disc = new THREE.Mesh(g, mat);
+    disc.name = 'face';
+    disc.position.set(0, centerY - J.head.y, 0);
+    bHead.add(disc);
   }
-  let baseName = 'idle';
-  actions.get('idle')?.play();
-  let anim: HumanoidAnim = 'idle';
-  const w = { wave: 0, jump: 0, fall: 0, lookUp: 0 };
-  let t = Math.random() * 10;
 
-  const bArmR = B('RightArm'), bForeR = B('RightForeArm'), bHandR = B('RightHand');
-  const bArmL = B('LeftArm'), bForeL = B('LeftForeArm'), bHandL = B('LeftHand');
-  const bUpLegR = B('RightUpLeg'), bLegR = B('RightLeg'), bFootR = B('RightFoot');
-  const bUpLegL = B('LeftUpLeg'), bLegL = B('LeftLeg'), bFootL = B('LeftFoot');
-  const bNeck = B('Neck'), bSpine = B('Spine2');
-  const mq = new THREE.Quaternion();
-  const dir = new THREE.Vector3();
-  const axisX = new THREE.Vector3();
-  const D = (x: number, y: number, z: number) => dir.set(x, y, z).normalize().applyQuaternion(mq);
+  // --- animación procedural
+  let anim: HumanoidAnim = 'idle';
+  const w: Record<HumanoidAnim, number> = { idle: 1, walk: 0, run: 0, jump: 0, fall: 0, wave: 0 };
+  let speed = -1; // m/s real; -1 = velocidad típica
+  let phase = Math.random() * Math.PI * 2;
+  let t = Math.random() * 10;
+  let lookUpW = 0;
+  const L = D.leg - D.ankle;
+  const defaultSpeed = (run: boolean) => (run ? 4.2 * L : 1.7 * L);
+  const gait = (v: number, run: boolean) => {
+    const f = run ? 1.25 + 0.12 * (v / L) : 0.55 + 0.3 * (v / L); // ciclos por segundo
+    const stride = v / Math.max(f, 0.1);
+    const A = Math.asin(THREE.MathUtils.clamp(stride / (4 * L), 0.02, run ? 0.62 : 0.5));
+    return { f, A };
+  };
+
+  const pIdle = (): Pose => {
+    const p = zeroPose();
+    const b = Math.sin(t * 1.7);
+    p.chestX = 0.02 * b; p.headX = -0.02 * b; p.headZ = 0.03 * Math.sin(t * 0.6);
+    p.uaZ = [-0.1 - 0.02 * b, 0.1 + 0.02 * b]; p.faX = [0.18, 0.18];
+    p.hipZ = 0.015 * Math.sin(t * 0.6);
+    return p;
+  };
+  const pWalk = (run: boolean): Pose => {
+    const p = zeroPose();
+    const v = speed >= 0 ? speed : defaultSpeed(run);
+    const { A } = gait(v, run);
+    const s = Math.sin(phase), c = Math.cos(phase);
+    const aL = A * s, aR = -A * s;
+    p.ulX = [aL, aR];
+    const knee = run ? 1.7 : 0.9;
+    p.llX = [-knee * Math.max(0, c) ** 1.5 - (run ? 0.25 : 0.06), -knee * Math.max(0, -c) ** 1.5 - (run ? 0.25 : 0.06)];
+    p.ftX = [-(p.ulX[0] + p.llX[0]) * 0.6, -(p.ulX[1] + p.llX[1]) * 0.6];
+    const drop = L * (1 - Math.max(Math.cos(aL), Math.cos(aR)));
+    p.hipY = -drop + (run ? 0.05 * L * Math.abs(c) - 0.06 * L : 0.012 * L * Math.abs(c));
+    p.hipYaw = 0.12 * s * (run ? 1.3 : 1);
+    p.chestYaw = -0.18 * s * (run ? 1.2 : 1);
+    p.chestX = run ? -0.18 : -0.03;
+    p.headX = run ? 0.12 : 0.02;
+    const arm = ((run ? 1.1 : 0.7) * A) / 0.4;
+    p.uaX = [-arm * s * 0.6, arm * s * 0.6];
+    p.uaZ = [-0.1, 0.1];
+    p.faX = run ? [1.5, 1.5] : [0.3 + 0.2 * Math.max(0, -s), 0.3 + 0.2 * Math.max(0, s)];
+    return p;
+  };
+  const pJump = (): Pose => {
+    const p = zeroPose();
+    p.ulX = [1.0, 0.55]; p.llX = [-1.5, -1.0]; p.ftX = [0.4, 0.3];
+    p.uaZ = [-1.6, 1.6]; p.uaX = [0.3, 0.3]; p.faZ = [-0.5, 0.5];
+    p.chestX = -0.08; p.headX = 0.1;
+    return p;
+  };
+  const pFall = (): Pose => {
+    const p = zeroPose();
+    const fl = Math.sin(t * 13) * 0.22;
+    p.uaZ = [-2.15 - fl, 2.15 - fl]; p.faZ = [-0.35, 0.35];
+    // piernas abiertas hacia afuera (nunca cruzadas), rodillas apenas flexionadas
+    p.ulX = [0.35, 0.12]; p.ulZ = [-0.16, 0.16]; p.llX = [-0.75, -0.45]; p.ftX = [0.3, 0.25];
+    p.headX = 0.15;
+    return p;
+  };
+  const pWave = (): Pose => {
+    const p = pIdle();
+    const sw = Math.sin(t * 9);
+    // brazo derecho levantado AL COSTADO (plano lateral): la mano nunca pasa delante de la cara
+    p.uaZ[1] = 2.35; p.uaX[1] = 0.25;
+    p.faZ[1] = 0.32 + 0.3 * sw; p.faX[1] = 0;
+    p.chestZ = -0.05; p.headZ = -0.06;
+    return p;
+  };
+  const poseOf = (s: HumanoidAnim) => (s === 'idle' ? pIdle() : s === 'walk' ? pWalk(false) : s === 'run' ? pWalk(true) : s === 'jump' ? pJump() : s === 'fall' ? pFall() : pWave());
+
+  const acc = zeroPose();
+  const apply = () => {
+    clearPose(acc);
+    let total = 0;
+    for (const s of STATES) {
+      if (w[s] < 0.002) continue;
+      total += w[s];
+      addPose(acc, poseOf(s), w[s]);
+    }
+    if (total > 0) scalePose(acc, 1 / total);
+    const lu = lookUpW;
+    bHips.position.y = J.hips.y + acc.hipY;
+    bHips.rotation.set(acc.hipX, acc.hipYaw, acc.hipZ);
+    bChest.rotation.set(acc.chestX + 0.12 * lu, acc.chestYaw, acc.chestZ);
+    bNeck.rotation.set(acc.neckX + 0.3 * lu, 0, 0);
+    bHead.rotation.set(acc.headX + 0.45 * lu, 0, acc.headZ);
+    for (const i of [0, 1]) {
+      bUL[i].rotation.set(acc.ulX[i], 0, acc.ulZ[i]);
+      bLL[i].rotation.set(acc.llX[i], 0, 0);
+      bFt[i].rotation.set(acc.ftX[i], 0, 0);
+      bUA[i].rotation.set(acc.uaX[i], 0, acc.uaZ[i]);
+      bFA[i].rotation.set(acc.faX[i], 0, acc.faZ[i]);
+    }
+  };
 
   const rig: HumanoidRigEx = {
     root,
@@ -503,76 +513,22 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
     hasPhoto: face.photo,
     get topY() { return look.heightM; },
     lookUp: 0,
-    setAnim(a: HumanoidAnim) {
-      anim = a;
-      const want = a === 'walk' || a === 'run' ? a : a === 'jump' ? 'run' : 'idle';
-      if (want === baseName) return;
-      const prev = actions.get(baseName), next = actions.get(want);
-      if (next) {
-        next.reset().setEffectiveWeight(1).fadeIn(0.25).play();
-        if (prev) {
-          // sincronizar fase de walk<->run para que no salte el paso
-          if ((baseName === 'walk' || baseName === 'run') && (want === 'walk' || want === 'run')) {
-            next.time = (prev.time / prev.getClip().duration) * next.getClip().duration;
-          }
-          prev.fadeOut(0.25);
-        }
-      }
-      baseName = want;
-    },
+    setAnim(a: HumanoidAnim) { anim = a; },
+    setSpeed(v: number) { speed = Math.max(0, v); },
     update(dt: number) {
       t += dt;
-      mixer.update(dt);
-      const k = Math.min(1, dt * 7);
-      w.wave += ((anim === 'wave' ? 1 : 0) - w.wave) * k;
-      w.jump += ((anim === 'jump' ? 1 : 0) - w.jump) * k;
-      w.fall += ((anim === 'fall' ? 1 : 0) - w.fall) * k;
-      w.lookUp += (THREE.MathUtils.clamp(rig.lookUp, 0, 1) - w.lookUp) * Math.min(1, dt * 4);
-      if (w.wave < 0.01 && w.jump < 0.01 && w.fall < 0.01 && w.lookUp < 0.01) return;
-      model.updateWorldMatrix(true, false);
-      model.getWorldQuaternion(mq);
-      const sR = sideR, sL = -sideR;
-      if (w.jump > 0.01) {
-        const j = w.jump;
-        aim(bArmR, bForeR, D(sR * 0.75, 0.5, 0.25), j);
-        aim(bArmL, bForeL, D(sL * 0.75, 0.5, 0.25), j);
-        aim(bForeR, bHandR, D(sR * 0.55, 0.75, 0.3), j);
-        aim(bForeL, bHandL, D(sL * 0.55, 0.75, 0.3), j);
-        aim(bUpLegR, bLegR, D(sR * 0.08, -0.45, 0.9), j);
-        aim(bLegR, bFootR, D(sR * 0.05, -0.95, -0.25), j);
-        aim(bUpLegL, bLegL, D(sL * 0.08, -0.85, 0.35), j);
-        aim(bLegL, bFootL, D(sL * 0.05, -0.8, -0.6), j);
+      const k = Math.min(1, dt * 8);
+      for (const s of STATES) w[s] += ((s === anim ? 1 : 0) - w[s]) * k;
+      if (anim === 'walk' || anim === 'run' || w.walk > 0.05 || w.run > 0.05) {
+        const run = anim === 'run' || (anim !== 'walk' && w.run > w.walk);
+        const v = speed >= 0 ? speed : defaultSpeed(run);
+        phase += Math.PI * 2 * gait(v, run).f * dt;
       }
-      if (w.fall > 0.01) {
-        const f = w.fall, fl = Math.sin(t * 14) * 0.15;
-        aim(bArmR, bForeR, D(sR * 0.85, 0.5 + fl, 0.1), f);
-        aim(bArmL, bForeL, D(sL * 0.85, 0.5 - fl, 0.1), f);
-        aim(bForeR, bHandR, D(sR * 0.6, 0.8 - fl, 0.1), f);
-        aim(bForeL, bHandL, D(sL * 0.6, 0.8 + fl, 0.1), f);
-        aim(bUpLegR, bLegR, D(sR * 0.2, -0.9, 0.3), f);
-        aim(bLegR, bFootR, D(sR * 0.12, -0.9, -0.35), f);
-        aim(bUpLegL, bLegL, D(sL * 0.2, -0.9, 0.15), f);
-        aim(bLegL, bFootL, D(sL * 0.12, -0.9, -0.45), f);
-      }
-      if (w.wave > 0.01) {
-        const sw = Math.sin(t * 9);
-        aim(bArmR, bForeR, D(sR * 0.85, 0.45, 0.2), w.wave);
-        aim(bForeR, bHandR, D(sR * (0.05 + 0.4 * sw), 1, 0.2), w.wave);
-        aim(bHandR, B('RightHandMiddle1'), D(sR * (0.1 + 0.3 * sw), 1, 0.1), w.wave);
-        // leve inclinación del torso, simpática
-        axisX.set(0, 0, 1).applyQuaternion(mq);
-        rotateWorld(bSpine, axisX, -sR * 0.06 * w.wave);
-      }
-      if (w.lookUp > 0.01) {
-        axisX.set(1, 0, 0).applyQuaternion(mq);
-        rotateWorld(bSpine, axisX, -0.15 * w.lookUp);
-        rotateWorld(bNeck, axisX, -0.35 * w.lookUp);
-        rotateWorld(headBone, axisX, -0.35 * w.lookUp);
-      }
+      lookUpW += (THREE.MathUtils.clamp(rig.lookUp, 0, 1) - lookUpW) * Math.min(1, dt * 4);
+      apply();
     },
-    setShadows(on: boolean) {
-      root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = on; });
-    },
+    setShadows(on: boolean) { body.castShadow = on; },
   };
+  apply();
   return rig;
 }

@@ -1,9 +1,10 @@
-// NPCs: familia (Tom, Barbara, Almendrita) que "da vueltas" cerca de la jugadora y la saluda, + peatones genéricos.
+// NPCs: familia (papá Tom, mamá Giuli, Barbara) que vive cerca de su casa y sale a recibir a la protagonista,
+// + peatones genéricos que pasean por las calles.
 import * as THREE from 'three';
 import type { CharactersApi, GameContext, RoadPath } from '../core/types';
-import { CHARACTERS } from '../core/config';
-import { buildFromLook, loadBase, type HumanoidRigEx } from './humanoid';
-import { DEFAULT_LINES, LINES, lookFor, randomLook, type Lines, type Look } from './styles';
+import { CHARACTERS, type CharacterDef } from '../core/config';
+import { buildFromLook, type HumanoidRigEx } from './humanoid';
+import { DEFAULT_LINES, LINES, lookFor, randomLook, type Line, type Lines, type Look } from './styles';
 import { disposeSprite, makeBubble, makeLabel } from './sprites';
 
 // ---------------------------------------------------------------- índice de calles
@@ -30,7 +31,6 @@ class RoadIndex {
   get empty() { return this.roads.length === 0; }
   private key(x: number, z: number) { return `${Math.floor(x / this.cell)},${Math.floor(z / this.cell)}`; }
 
-  /** nodos de calle a distancia <= r de (x,z) */
   near(x: number, z: number, r: number): [number, number][] {
     const out: [number, number][] = [];
     const c0 = Math.floor((x - r) / this.cell), c1 = Math.floor((x + r) / this.cell);
@@ -68,30 +68,35 @@ type State = 'wander' | 'pause' | 'approach' | 'greet' | 'lookup';
 interface Npc {
   rig: HumanoidRigEx;
   look: Look;
+  def: CharacterDef | null;
   family: boolean;
+  slot: number; // lugar en el abanico de bienvenida (-1, 0, 1…)
   lines: Lines;
   pos: THREE.Vector3;
-  heading: number;
+  heading: number; // = root.rotation.y (0 mira a -Z)
   state: State;
   stateT: number;
   cooldown: number;
+  meetCooldown: number;
   road: number; idx: number; dir: 1 | -1;
-  free: { x: number; z: number } | null; // destino libre (sin calles o plaza)
+  free: { x: number; z: number } | null;
   offset: number;
   speed: number;
+  curSpeed: number;
   label: THREE.Sprite | null;
   bubble: THREE.Sprite | null;
   bubbleT: number;
+  pendingLine: 'greet' | 'eagle' | null;
   lastLine: string;
   animAcc: number;
   hiddenT: number;
   stuckT: number;
-  idleUntil: number;
-  greetDist: number;
 }
 
-const FAMILY_RANGE = { min: 20, max: 80, respawnFar: 115, spawnMin: 25, spawnMax: 60 };
+const FAMILY_RANGE = { max: 80, respawnFar: 115, spawnMin: 25, spawnMax: 60 };
+const HOME_RANGE = { wander: 45, respawnFar: 120, meet: 150 };
 const CROWD_RANGE = { max: 150, respawnFar: 175, spawnMin: 45, spawnMax: 140 };
+const GREET_DIST = 2.8;
 
 function angleLerp(a: number, b: number, k: number) {
   let d = b - a;
@@ -108,8 +113,11 @@ export function getNpcPositions(): { id: string; name: string; x: number; z: num
   return familyRegistry.map((n) => ({ id: n.look.id, name: n.look.name, x: n.pos.x, z: n.pos.z }));
 }
 
-/** Solo para el banco de pruebas: mover un NPC a mano. */
-export const debugNpcs = { place: (_id: string, _x: number, _z: number) => {}, list: () => [] as { id: string; state: string; x: number; z: number; bubble: boolean }[] };
+/** Solo para el banco de pruebas. */
+export const debugNpcs = {
+  place: (_id: string, _x: number, _z: number) => {},
+  list: () => [] as { id: string; state: string; x: number; z: number; bubble: boolean }[],
+};
 
 export function createCharactersImpl(): CharactersApi {
   let ctx: GameContext;
@@ -120,32 +128,45 @@ export function createCharactersImpl(): CharactersApi {
   const tmp = new THREE.Vector3();
   let time = 0;
   let syncT = 0;
+  let speakingUntil = 0; // turnos para hablar: un globito por vez
 
   const blocked = (x: number, z: number) => { try { return ctx.world.isBlocked(x, z); } catch { return false; } };
   const ground = (x: number, z: number) => { try { return ctx.world.groundHeight(x, z) || 0; } catch { return 0; } };
   const inView = (x: number, y: number, z: number) => frustum.containsPoint(tmp.set(x, y + 1, z));
   const playerPos = () => ctx.player?.position ?? new THREE.Vector3();
-  const playerFlying = () => ctx.player && ctx.player.mode !== 'walk';
+  const playerFlying = () => !!ctx.player && ctx.player.mode !== 'walk';
+  const homeOf = (n: Npc) => {
+    const id = n.def?.home;
+    if (!id || n.def?.behavior === 'roam') return null;
+    return ctx.world?.landmarks?.find((l) => l.id === id) ?? null;
+  };
+  /** centro del paseo: su casa si la jugadora está lejos de ella; si no, la jugadora */
+  const anchorOf = (n: Npc) => {
+    const h = homeOf(n), p = playerPos();
+    if (h && Math.hypot(p.x - h.x, p.z - h.z) > HOME_RANGE.meet) return { x: h.x, z: h.z, home: true };
+    return { x: p.x, z: p.z, home: false };
+  };
 
-  function say(n: Npc, eagle: boolean) {
-    const pool = eagle ? n.lines.eagle : n.lines.greet;
+  function trySay(n: Npc, kind: 'greet' | 'eagle'): boolean {
+    if (time < speakingUntil) { n.pendingLine = kind; return false; }
+    n.pendingLine = null;
+    const fast = (ctx.player?.speed ?? 0) > 3 && !playerFlying();
+    const pool: Line[] = kind === 'eagle' ? n.lines.eagle : fast ? n.lines.running : n.lines.greet;
     let line = pool[(Math.random() * pool.length) | 0];
-    if (line === n.lastLine && pool.length > 1) line = pool[(pool.indexOf(line) + 1) % pool.length];
-    n.lastLine = line;
+    if (line.t === n.lastLine && pool.length > 1) line = pool[(pool.indexOf(line) + 1) % pool.length];
+    n.lastLine = line.t;
     if (n.bubble) { n.rig.root.remove(n.bubble); disposeSprite(n.bubble); }
-    n.bubble = makeBubble(line);
-    n.bubble.position.y = n.look.heightM + (n.label ? 0.42 : 0.18);
+    n.bubble = makeBubble(line.e, line.t);
     n.rig.root.add(n.bubble);
-    n.bubbleT = 3.8;
+    n.bubbleT = 3.2;
+    speakingUntil = time + 2.6;
+    return true;
   }
 
   function placeAt(n: Npc, x: number, z: number, road = -1, idx = 0) {
     n.pos.set(x, ground(x, z), z);
     n.road = road; n.idx = idx; n.dir = Math.random() < 0.5 ? 1 : -1;
-    if (road >= 0) {
-      const pts = index.roads[road];
-      n.idx = THREE.MathUtils.clamp(idx, 0, pts.length - 1);
-    }
+    if (road >= 0) n.idx = THREE.MathUtils.clamp(idx, 0, index.roads[road].length - 1);
     n.free = null;
     n.state = 'wander';
     n.stuckT = 0;
@@ -153,31 +174,26 @@ export function createCharactersImpl(): CharactersApi {
     n.rig.root.position.copy(n.pos);
   }
 
-  /** reaparecer cerca de la jugadora, fuera de cámara */
-  function respawn(n: Npc, rmin: number, rmax: number) {
-    const p = playerPos();
+  /** reaparecer en un anillo alrededor de (cx,cz), fuera de cámara si se puede */
+  function respawnAround(n: Npc, cx: number, cz: number, rmin: number, rmax: number) {
     const ok = (x: number, z: number) => !blocked(x, z) && !inView(x, ground(x, z), z);
-    const okLoose = (x: number, z: number) => !blocked(x, z);
-    const r = index.randomInRing(p.x, p.z, rmin, rmax, ok) ?? index.randomInRing(p.x, p.z, rmin, rmax, okLoose);
+    const r = index.randomInRing(cx, cz, rmin, rmax, ok) ?? index.randomInRing(cx, cz, rmin, rmax, (x, z) => !blocked(x, z));
     if (r) return placeAt(n, r.x, r.z, r.road, r.idx);
     for (let i = 0; i < 30; i++) {
       const a = Math.random() * Math.PI * 2, d = rmin + Math.random() * (rmax - rmin);
-      const x = p.x + Math.sin(a) * d, z = p.z + Math.cos(a) * d;
+      const x = cx + Math.sin(a) * d, z = cz + Math.cos(a) * d;
       if (!blocked(x, z) && (i > 20 || !inView(x, ground(x, z), z))) return placeAt(n, x, z);
     }
-    placeAt(n, p.x + rmin, p.z);
+    placeAt(n, cx + rmin, cz);
   }
 
-  /** siguiente destino del paseo */
   function nextWaypoint(n: Npc): { x: number; z: number } {
-    const p = playerPos();
-    const maxR = n.family ? FAMILY_RANGE.max : CROWD_RANGE.max;
+    const a0 = n.family ? anchorOf(n) : playerPos();
     if (n.road < 0 || index.empty) {
       if (!n.free) {
-        // sin calles: pasear al azar alrededor de la jugadora
         for (let i = 0; i < 12; i++) {
-          const a = Math.random() * Math.PI * 2, d = (n.family ? 25 : 40) + Math.random() * (maxR - 30);
-          const x = p.x + Math.sin(a) * d, z = p.z + Math.cos(a) * d;
+          const a = Math.random() * Math.PI * 2, d = n.family ? 8 + Math.random() * 30 : 40 + Math.random() * 100;
+          const x = a0.x + Math.sin(a) * d, z = a0.z + Math.cos(a) * d;
           if (!blocked(x, z)) { n.free = { x, z }; break; }
         }
         n.free ??= { x: n.pos.x + (Math.random() - 0.5) * 20, z: n.pos.z + (Math.random() - 0.5) * 20 };
@@ -186,23 +202,22 @@ export function createCharactersImpl(): CharactersApi {
     }
     const pts = index.roads[n.road];
     const a = pts[n.idx];
-    // sobre la vereda: corrido a la derecha del sentido de marcha
     const prev = pts[THREE.MathUtils.clamp(n.idx - n.dir, 0, pts.length - 1)];
     let dx = a.x - prev.x, dz = a.z - prev.z;
     const L = Math.hypot(dx, dz) || 1;
     dx /= L; dz /= L;
-    const tx = a.x - dz * n.offset, tz = a.z + dx * n.offset;
+    const tx = a.x - dz * n.offset, tz = a.z + dx * n.offset; // vereda (a la derecha)
     return blocked(tx, tz) ? a : { x: tx, z: tz };
   }
 
-  function advanceWaypoint(n: Npc) {
-    const p = playerPos();
+  function advanceWaypoint(n: Npc, toward?: { x: number; z: number }) {
     if (n.road < 0 || index.empty) { n.free = null; return; }
+    const anc = n.family ? anchorOf(n) : null;
+    const a0 = toward ?? anc ?? playerPos();
     const pts = index.roads[n.road];
     const node = pts[n.idx];
-    const maxR = n.family ? FAMILY_RANGE.max : CROWD_RANGE.max;
-    const farAway = Math.hypot(node.x - p.x, node.z - p.z) > (n.family ? 40 : maxR * 0.8);
-    // opciones: seguir, volver, o doblar en una esquina (nodos compartidos con otras calles)
+    const lim = anc ? (anc.home ? HOME_RANGE.wander : 40) : CROWD_RANGE.max * 0.8;
+    const farAway = !!toward || Math.hypot(node.x - a0.x, node.z - a0.z) > lim;
     type Opt = { road: number; idx: number; dir: 1 | -1 };
     const opts: Opt[] = [];
     const push = (road: number, idx: number, dir: 1 | -1) => {
@@ -217,17 +232,15 @@ export function createCharactersImpl(): CharactersApi {
     if (!opts.length) push(n.road, n.idx, (-n.dir) as 1 | -1);
     let pick: Opt;
     if (farAway) {
-      // volver hacia la jugadora
       pick = opts.reduce((best, o) => {
         const q = index.roads[o.road][o.idx], b = index.roads[best.road][best.idx];
-        return Math.hypot(q.x - p.x, q.z - p.z) < Math.hypot(b.x - p.x, b.z - p.z) ? o : best;
+        return Math.hypot(q.x - a0.x, q.z - a0.z) < Math.hypot(b.x - a0.x, b.z - a0.z) ? o : best;
       });
     } else {
       pick = opts.length > 1 && Math.random() < 0.45 ? opts[1 + ((Math.random() * (opts.length - 1)) | 0)] : opts[0];
     }
     n.road = pick.road; n.idx = pick.idx; n.dir = pick.dir;
-    // de vez en cuando se queda un ratito parado
-    if (Math.random() < (n.family ? 0.12 : 0.2)) { n.state = 'pause'; n.stateT = 1.5 + Math.random() * 3; }
+    if (!toward && Math.random() < (n.family ? 0.12 : 0.2)) { n.state = 'pause'; n.stateT = 1.5 + Math.random() * 3; }
   }
 
   function moveToward(n: Npc, tx: number, tz: number, speed: number, dt: number, stopAt: number): 'arrived' | 'moving' | 'blocked' {
@@ -237,13 +250,13 @@ export function createCharactersImpl(): CharactersApi {
     const step = Math.min(d - stopAt * 0.5, speed * dt);
     const nx = n.pos.x + (dx / d) * step, nz = n.pos.z + (dz / d) * step;
     if (blocked(nx, nz)) {
-      // probar desviándose un poco
       for (const a of [0.6, -0.6, 1.2, -1.2]) {
         const c = Math.cos(a), s = Math.sin(a);
         const ux = (dx / d) * c - (dz / d) * s, uz = (dx / d) * s + (dz / d) * c;
         const ax = n.pos.x + ux * step, az = n.pos.z + uz * step;
         if (!blocked(ax, az)) {
           n.pos.x = ax; n.pos.z = az;
+          n.curSpeed = step / Math.max(dt, 1e-4);
           n.heading = angleLerp(n.heading, Math.atan2(-ux, -uz), Math.min(1, dt * 6));
           return 'moving';
         }
@@ -251,12 +264,32 @@ export function createCharactersImpl(): CharactersApi {
       return 'blocked';
     }
     n.pos.x = nx; n.pos.z = nz;
+    n.curSpeed = step / Math.max(dt, 1e-4);
     n.heading = angleLerp(n.heading, Math.atan2(-dx, -dz), Math.min(1, dt * 6));
     return 'moving';
   }
 
+  /** ¿se puede ir en línea recta sin atravesar edificios? */
+  function clearLine(x0: number, z0: number, x1: number, z1: number): boolean {
+    const d = Math.hypot(x1 - x0, z1 - z0), steps = Math.ceil(d / 2);
+    for (let i = 1; i < steps; i++) { const t = i / steps; if (blocked(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t)) return false; }
+    return true;
+  }
+
   function face(n: Npc, x: number, z: number, dt: number) {
     n.heading = angleLerp(n.heading, Math.atan2(-(x - n.pos.x), -(z - n.pos.z)), Math.min(1, dt * 5));
+  }
+
+  /** lugar de llegada: abanico delante de la jugadora, uno por familiar */
+  function slotTarget(n: Npc): { x: number; z: number } {
+    const p = playerPos();
+    const h = ctx.player?.heading ?? 0; // convención del proyecto: adelante = (sin h, -cos h)
+    const a = h + n.slot * 0.75;
+    const d = GREET_DIST + Math.abs(n.slot) * 0.3;
+    const x = p.x + Math.sin(a) * d, z = p.z - Math.cos(a) * d;
+    if (!blocked(x, z)) return { x, z };
+    const dx = n.pos.x - p.x, dz = n.pos.z - p.z, L = Math.hypot(dx, dz) || 1;
+    return { x: p.x + (dx / L) * d, z: p.z + (dz / L) * d };
   }
 
   function think(n: Npc, dt: number) {
@@ -265,43 +298,70 @@ export function createCharactersImpl(): CharactersApi {
     const alt = p.y - ground(p.x, p.z);
     const flying = playerFlying() && alt > 4;
     n.cooldown -= dt;
+    n.meetCooldown -= dt;
     n.stateT -= dt;
     n.rig.lookUp = 0;
+    n.curSpeed = 0;
 
-    // reacción al águila
-    if (flying && distH < (n.family ? 50 : 28) && (n.state === 'wander' || n.state === 'pause' || n.state === 'lookup')) {
+    if (flying && distH < (n.family ? 50 : 28)) {
       if (n.state !== 'lookup') {
         n.state = 'lookup';
         n.stateT = n.family ? 4 + Math.random() * 2 : 2.5;
-        if (!n.family && n.cooldown <= 0) { if (Math.random() < 0.3) say(n, true); n.cooldown = 25; }
+        if (!n.family && n.cooldown <= 0) { if (Math.random() < 0.25) trySay(n, 'eagle'); n.cooldown = 25; }
       }
-      if (n.family && n.cooldown <= 0) { say(n, true); n.cooldown = 7 + Math.random() * 4; }
+      if (n.family && n.cooldown <= 0 && trySay(n, 'eagle')) n.cooldown = 8 + Math.random() * 5;
     }
-    if (n.family && !flying && n.cooldown <= 0 && distH < 18 && (n.state === 'wander' || n.state === 'pause')) {
-      n.state = 'approach';
-      n.stateT = 8;
+    if (n.family && !flying && (n.state === 'wander' || n.state === 'pause')) {
+      const home = homeOf(n);
+      // sale a recibirla si ella anda cerca de su casa; si no hay casa, cuando pasa cerca
+      const meet = home ? Math.hypot(p.x - home.x, p.z - home.z) < HOME_RANGE.meet && n.meetCooldown <= 0 : false;
+      if ((meet && distH < 160) || (n.cooldown <= 0 && distH < 25)) { n.state = 'approach'; n.stateT = 40; }
     }
 
     switch (n.state) {
       case 'lookup': {
         face(n, p.x, p.z, dt);
-        n.rig.lookUp = Math.min(1, Math.atan2(Math.max(0, alt), Math.max(distH, 1)) / 1.0);
+        n.rig.lookUp = Math.min(1, Math.atan2(Math.max(0, alt), Math.max(distH, 1)));
         n.rig.setAnim(n.family ? 'wave' : 'idle');
-        if (!flying || n.stateT <= 0 && distH > 30) { n.state = 'wander'; n.cooldown = Math.max(n.cooldown, 2); }
-        if (n.stateT <= -6) n.state = 'wander';
+        if (n.pendingLine) trySay(n, n.pendingLine);
+        if (!flying || (n.stateT <= 0 && distH > 30) || n.stateT <= -6) { n.state = 'wander'; n.cooldown = Math.max(n.cooldown, 2); }
         return;
       }
       case 'approach': {
-        const r = moveToward(n, p.x, p.z, n.speed * 1.6, dt, n.greetDist);
-        n.rig.setAnim(r === 'moving' ? 'run' : 'idle');
-        if (r === 'arrived') { n.state = 'greet'; n.stateT = 3.5; say(n, false); }
-        else if (r === 'blocked' || distH > 22 || n.stateT <= 0) { n.state = 'wander'; n.cooldown = 6; }
+        const tgt = slotTarget(n);
+        const dT = Math.hypot(tgt.x - n.pos.x, tgt.z - n.pos.z);
+        const run = dT > 6;
+        const spd = run ? n.speed * 2.2 : n.speed;
+        let r: 'arrived' | 'moving' | 'blocked';
+        if (dT > 20 && !clearLine(n.pos.x, n.pos.z, tgt.x, tgt.z) && n.road >= 0 && !index.empty) {
+          // lejos y sin camino directo: ir por las calles hacia ella
+          const wp = nextWaypoint(n);
+          r = moveToward(n, wp.x, wp.z, spd, dt, 0.6);
+          if (r === 'arrived') { advanceWaypoint(n, p); r = 'moving'; }
+          if (r === 'blocked') { n.dir = (-n.dir) as 1 | -1; advanceWaypoint(n, p); }
+        } else {
+          r = moveToward(n, tgt.x, tgt.z, spd, dt, 0.5);
+        }
+        n.rig.setAnim(r === 'moving' ? (run ? 'run' : 'walk') : 'idle');
+        if (r === 'blocked') n.stuckT += dt; else n.stuckT = 0;
+        if (r === 'arrived' || (distH < GREET_DIST + 1.2 && r !== 'moving')) {
+          n.state = 'greet'; n.stateT = 4.5; trySay(n, 'greet');
+        } else if (n.stuckT > 2 || n.stateT <= 0 || (!homeOf(n) && distH > 30)) {
+          n.state = 'wander'; n.cooldown = 6; n.meetCooldown = 30; n.stuckT = 0;
+        }
         return;
       }
       case 'greet': {
         face(n, p.x, p.z, dt);
         n.rig.setAnim('wave');
-        if (n.stateT <= 0) { n.state = 'pause'; n.stateT = 1.2; n.cooldown = 18 + Math.random() * 10; }
+        if (n.pendingLine) trySay(n, n.pendingLine);
+        if (distH > 8) n.stateT = Math.min(n.stateT, 0.3);
+        if (n.stateT <= 0) {
+          n.pendingLine = null;
+          n.state = 'pause'; n.stateT = 1.2;
+          n.cooldown = 18 + Math.random() * 10;
+          n.meetCooldown = 90;
+        }
         return;
       }
       case 'pause': {
@@ -321,29 +381,32 @@ export function createCharactersImpl(): CharactersApi {
           n.free = null;
         } else n.stuckT = 0;
         n.rig.setAnim(r === 'moving' ? 'walk' : 'idle');
-        if (n.stuckT > 3) respawn(n, n.family ? FAMILY_RANGE.spawnMin : CROWD_RANGE.spawnMin, n.family ? FAMILY_RANGE.spawnMax : CROWD_RANGE.spawnMax);
+        if (n.stuckT > 3) {
+          const a = n.family ? anchorOf(n) : playerPos();
+          respawnAround(n, a.x, a.z, n.family ? 10 : CROWD_RANGE.spawnMin, n.family ? 40 : CROWD_RANGE.spawnMax);
+        }
         return;
       }
     }
   }
 
-  async function makeNpc(look: Look, family: boolean, seed: number): Promise<Npc> {
+  async function makeNpc(look: Look, def: CharacterDef | null, slot: number, seed: number): Promise<Npc> {
+    const family = !!def;
     const rig = await buildFromLook(look, { shadows: family && ctx.quality === 'high', seed });
     const n: Npc = {
-      rig, look, family, lines: LINES[look.id] ?? DEFAULT_LINES,
+      rig, look, def, family, slot, lines: LINES[look.id] ?? DEFAULT_LINES,
       pos: new THREE.Vector3(), heading: Math.random() * Math.PI * 2,
-      state: 'wander', stateT: 0, cooldown: family ? 2 + Math.random() * 3 : Math.random() * 20,
+      state: 'wander', stateT: 0, cooldown: family ? 0.5 + Math.random() : Math.random() * 20, meetCooldown: 0,
       road: -1, idx: 0, dir: 1, free: null,
       offset: 2.2 + Math.random() * 2.2,
-      speed: (look.heightM < 1.45 ? 1.05 : 1.25) * (0.85 + Math.random() * 0.3),
-      label: null, bubble: null, bubbleT: 0, lastLine: '', animAcc: 0, hiddenT: 0, stuckT: 0, idleUntil: 0, greetDist: 2.6 + (seed % 3) * 0.9,
+      speed: (look.build === 'kid' ? 1.0 : 1.25) * (0.85 + Math.random() * 0.3), curSpeed: 0,
+      label: null, bubble: null, bubbleT: 0, pendingLine: null, lastLine: '', animAcc: 0, hiddenT: 0, stuckT: 0,
     };
-    if (look.label) {
-      n.label = makeLabel(look.name, look.shirt);
-      n.label.position.y = look.heightM + 0.12;
+    if (look.showLabel && look.label) {
+      n.label = makeLabel(look.label, look.shirt);
+      n.label.position.y = look.heightM + 0.15;
       rig.root.add(n.label);
     }
-    rig.root.traverse((o) => { o.userData.npc = look.id; });
     ctx.scene.add(rig.root);
     return n;
   }
@@ -352,10 +415,10 @@ export function createCharactersImpl(): CharactersApi {
     async init(c: GameContext) {
       ctx = c;
       index.sync(ctx.world?.roads ?? []);
-      await loadBase();
-      const fam = CHARACTERS.filter((d) => d.role === 'npc').map((d, i) => makeNpc(lookFor(d), true, i));
-      const nCrowd = ctx.quality === 'low' ? 8 : 16;
-      const crowd = Array.from({ length: nCrowd }, (_, i) => makeNpc(randomLook(i + 1), false, i + 7));
+      const famDefs = CHARACTERS.filter((d) => d.role === 'npc');
+      const fam = famDefs.map((d, i) => makeNpc(lookFor(d), d, i - (famDefs.length - 1) / 2, i));
+      const nCrowd = ctx.quality === 'low' ? 6 : 14;
+      const crowd = Array.from({ length: nCrowd }, (_, i) => makeNpc(randomLook(i + 1), null, 0, i + 7));
       const all = await Promise.all([...fam, ...crowd]);
       npcs.push(...all);
       familyRegistry.length = 0;
@@ -366,8 +429,10 @@ export function createCharactersImpl(): CharactersApi {
       projM.multiplyMatrices(ctx.camera.projectionMatrix, ctx.camera.matrixWorldInverse);
       frustum.setFromProjectionMatrix(projM);
       for (const n of npcs) {
-        if (n.family) respawn(n, 12, 35);
-        else respawn(n, 15, CROWD_RANGE.spawnMax);
+        if (n.family) {
+          const h = homeOf(n);
+          if (h) respawnAround(n, h.x, h.z, 3, 30); else respawnAround(n, playerPos().x, playerPos().z, 12, 35);
+        } else respawnAround(n, playerPos().x, playerPos().z, 15, CROWD_RANGE.spawnMax);
       }
     },
 
@@ -384,30 +449,49 @@ export function createCharactersImpl(): CharactersApi {
       for (const n of npcs) {
         const distH = Math.hypot(p.x - n.pos.x, p.z - n.pos.z);
         const vis = inView(n.pos.x, n.pos.y, n.pos.z);
-        // reaparecer si quedó muy lejos
-        const R = n.family ? FAMILY_RANGE : CROWD_RANGE;
         n.hiddenT = vis ? 0 : n.hiddenT + dt;
-        if (distH > R.respawnFar || (distH > R.max && n.hiddenT > 2)) {
-          respawn(n, R.spawnMin, R.spawnMax);
+        if (n.family) {
+          const a = anchorOf(n);
+          const dA = Math.hypot(a.x - n.pos.x, a.z - n.pos.z);
+          if (a.home) {
+            // la jugadora está lejos: vuelve a su casa (si nadie lo ve, aparece directamente allá)
+            if (dA > HOME_RANGE.respawnFar && n.hiddenT > 1) { respawnAround(n, a.x, a.z, 3, 30); continue; }
+          } else if (n.state === 'approach' && distH > 50 && n.hiddenT > 1) {
+            // viene a recibirla desde lejos: acortar camino fuera de cámara
+            const h = homeOf(n);
+            const dir = h ? Math.atan2(h.x - p.x, h.z - p.z) : Math.random() * Math.PI * 2;
+            const r = 30 + Math.random() * 8;
+            const x = p.x + Math.sin(dir) * r, z = p.z + Math.cos(dir) * r;
+            if (!blocked(x, z) && !inView(x, ground(x, z), z)) n.pos.set(x, ground(x, z), z);
+          } else if (n.state !== 'approach' && (distH > FAMILY_RANGE.respawnFar || (distH > FAMILY_RANGE.max && n.hiddenT > 2))) {
+            respawnAround(n, p.x, p.z, FAMILY_RANGE.spawnMin, FAMILY_RANGE.spawnMax);
+            continue;
+          }
+        } else if (distH > CROWD_RANGE.respawnFar || (distH > CROWD_RANGE.max && n.hiddenT > 2)) {
+          respawnAround(n, p.x, p.z, CROWD_RANGE.spawnMin, CROWD_RANGE.spawnMax);
           continue;
         }
         think(n, dt);
-        // no encimarse con otros NPC
+        // no encimarse con otros NPC ni con la jugadora
         for (const o of npcs) {
           if (o === n) continue;
           const dx = n.pos.x - o.pos.x, dz = n.pos.z - o.pos.z, d2 = dx * dx + dz * dz;
-          if (d2 < 1.0 && d2 > 1e-6) {
-            const d = Math.sqrt(d2), push = (1 - d) * 0.5;
+          if (d2 < 0.81 && d2 > 1e-6) {
+            const d = Math.sqrt(d2), push = (0.9 - d) * 0.5;
             const nx = n.pos.x + (dx / d) * push, nz = n.pos.z + (dz / d) * push;
             if (!blocked(nx, nz)) { n.pos.x = nx; n.pos.z = nz; }
           }
+        }
+        if (!playerFlying() && distH < 1.2 && distH > 1e-3) {
+          const k = (1.2 - distH) / distH;
+          n.pos.x += (n.pos.x - p.x) * k; n.pos.z += (n.pos.z - p.z) * k;
         }
         n.pos.y = ground(n.pos.x, n.pos.z);
         const root = n.rig.root;
         root.position.copy(n.pos);
         root.rotation.y = n.heading;
+        n.rig.setSpeed(n.curSpeed);
 
-        // LOD de animación: lejos y fuera de cámara se actualiza menos seguido
         const dc = cam.distanceTo(n.pos);
         root.visible = dc < (n.family ? 400 : 220);
         n.animAcc += dt;
@@ -415,11 +499,12 @@ export function createCharactersImpl(): CharactersApi {
         if (root.visible && n.animAcc >= every) { n.rig.update(n.animAcc); n.animAcc = 0; }
 
         if (n.label) {
-          const show = dc < 30;
+          const show = dc < 30 && !n.bubble; // la etiqueta se oculta mientras habla
           n.label.visible = show;
           if (show) {
             const k = Math.max(1, dc / 9);
-            n.label.scale.set((0.26 * k * n.label.material.map!.image.width) / n.label.material.map!.image.height, 0.26 * k, 1);
+            const img = n.label.material.map!.image as HTMLCanvasElement;
+            n.label.scale.set((0.26 * k * img.width) / img.height, 0.26 * k, 1);
             n.label.material.opacity = THREE.MathUtils.clamp((30 - dc) / 6, 0, 1);
           }
         }
@@ -429,7 +514,7 @@ export function createCharactersImpl(): CharactersApi {
           const k = Math.max(1, dc / 7);
           const h = 0.0042 * img.height * k;
           n.bubble.scale.set((h * img.width) / img.height, h, 1);
-          n.bubble.position.y = n.look.heightM + (n.label && n.label.visible ? 0.16 + n.label.scale.y : 0.18);
+          n.bubble.position.y = n.look.heightM + 0.15;
           n.bubble.material.opacity = Math.min(1, n.bubbleT * 2);
           if (n.bubbleT <= 0) { root.remove(n.bubble); disposeSprite(n.bubble); n.bubble = null; }
         }
