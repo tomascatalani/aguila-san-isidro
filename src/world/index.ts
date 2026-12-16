@@ -263,13 +263,15 @@ class World implements WorldApi {
   private makeMaterials(): Materials {
     const std = (o: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial(o);
     const road = (map: THREE.Texture | null, extra: THREE.MeshStandardMaterialParameters = {}) => std({ map, roughness: 0.95, envMapIntensity: 0.35, depthWrite: false, ...extra });
-    const facH = T.facadeTexture('house'), facB = T.facadeTexture('building');
+    const facH = T.apartmentFacadeTexture(), roofT = T.roofTileGreyTexture();
     const grassTex = T.grassTexture();
     return {
-      wallHouse: std({ map: facH, vertexColors: true, roughness: 0.88 }),
-      wallBuilding: std({ map: facB, vertexColors: true, roughness: 0.75, metalness: 0.05 }),
-      roofFlat: std({ map: T.roofFlatTexture(), vertexColors: true, roughness: 0.95 }),
-      roofTile: std({ map: T.roofTileTexture(), vertexColors: true, roughness: 0.8 }),
+      // paredes: un solo material (textura de departamentos; las casas usan una UV de revoque liso)
+      wallHouse: std({ map: facH, vertexColors: true, roughness: 0.9 }),
+      wallBuilding: std({ map: facH, vertexColors: true, roughness: 0.9 }),
+      roofFlat: std({ map: roofT, vertexColors: true, roughness: 0.85 }),
+      // techos: tejas en gris claro, el color (teja/pizarra/losa) va por vértice
+      roofTile: std({ map: roofT, vertexColors: true, roughness: 0.85 }),
       asphalt: road(T.asphaltTexture(false)),
       asphaltMarked: road(T.asphaltTexture(true)),
       sidewalk: road(T.sidewalkTexture()),
@@ -390,7 +392,7 @@ class World implements WorldApi {
     // visibilidad por distancia (chunks, árboles, pasto a baja altura)
     const low = this.low;
     const chunkMax = low ? 1300 : 5000;
-    const hiDist = low ? 200 : 400, treeMax = low ? 950 : 2600;
+    const hiDist = low ? 200 : 400, treeMax = low ? 750 : 2600;
     const greensOn = camH < 30;
     for (const c of list) {
       if (!c.group) continue;
