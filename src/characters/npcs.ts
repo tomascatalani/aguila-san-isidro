@@ -64,6 +64,7 @@ class RoadIndex {
 
 // ---------------------------------------------------------------- NPC
 type State = 'wander' | 'pause' | 'approach' | 'greet' | 'lookup';
+type SayKind = 'greet' | 'eagle' | 'call';
 
 interface Npc {
   rig: HumanoidRigEx;
@@ -80,7 +81,7 @@ interface Npc {
   /** lugar de llegada delante de la nena (cacheado un ratito para que no tiemble) */
   slotPos: { x: number; z: number } | null;
   slotT: number;
-  voicePending: 'greet' | 'eagle' | null;
+  voicePending: SayKind | null;
   bubbleEmoji: string;
   pos: THREE.Vector3;
   heading: number; // = root.rotation.y (0 mira a -Z)
@@ -98,11 +99,15 @@ interface Npc {
   lookV: THREE.Vector3;
   bubble: THREE.Sprite | null;
   bubbleT: number;
-  pendingLine: 'greet' | 'eagle' | null;
+  pendingLine: SayKind | null;
   lastLine: string;
   /** cuándo dijo cada frase (para no repetirla) */
   said: Map<string, number>;
   reslot: boolean;
+  /** el punto elegido es el de "llamarla desde lo abierto" (CALL_DIST) */
+  slotFar: boolean;
+  /** ya se lo acomodó (fuera de cámara) en el borde del cuadro para que se lo vea venir */
+  stagedT: number;
   animAcc: number;
   hiddenT: number;
   stuckT: number;
@@ -112,6 +117,11 @@ const FAMILY_RANGE = { max: 80, respawnFar: 115, spawnMin: 25, spawnMax: 60 };
 const HOME_RANGE = { wander: 45, respawnFar: 120, meet: 150 };
 const CROWD_RANGE = { max: 150, respawnFar: 175, spawnMin: 45, spawnMax: 140 };
 const GREET_DIST = 2.75; // a 2,5–3 m de la nena, a un costado en pantalla (35–45° del eje cámara→nena)
+const MIN_DIST = 2.5; // nunca más cerca que esto (frena antes; si ella se le acerca, da un pasito atrás)
+const CALL_DIST = 4.2; // sin lugar bueno a la vista junto a ella (pared): la llama desde lo abierto, a 4–4,5 m
+const RUN_SPEED = 4.5; // sale a recibirla corriendo…
+const WALK_NEAR = 6; // …y los últimos 6 m camina
+const WAVE_FROM = 12; // saluda con la mano mientras se acerca, desde 12 m
 const LINE_COOLDOWN = 45; // la misma frase, el mismo personaje: no antes de 45 s
 const LAND_NEAR = 40; // al aterrizar, solo se acercan los que están a menos de 40 m
 const GREET_TIME = 7; // cubre la tarjeta "¡Encontraste…!" y el focusOn de 3 s de missions
@@ -139,7 +149,7 @@ export const debugNpcs = {
   place: (_id: string, _x: number, _z: number, _h?: number) => {},
   /** que venga a saludar ya (sin esperar enfriamientos) */
   approach: (_id: string) => {},
-  list: () => [] as { id: string; state: string; x: number; y: number; z: number; h: number; bubble: boolean; vis: boolean }[],
+  list: () => [] as { id: string; state: string; x: number; y: number; z: number; h: number; bubble: boolean; far: boolean; vis: boolean }[],
   said: [] as { t: number; id: string; text: string }[],
   paused: false,
 };
@@ -181,9 +191,10 @@ export function createCharactersImpl(): CharactersApi {
   };
 
   /** dice en voz alta una frase de la familia (como máximo una cada SAY_GAP s entre todos); devuelve el texto o null */
-  function speak(n: Npc, kind: 'greet' | 'eagle'): string | null {
+  function speak(n: Npc, kind: SayKind): string | null {
     if (!n.spoken || !ctx.say || time - lastSaid < SAY_GAP) return null;
-    const sp = fresh(n, kind === 'eagle' ? n.spoken.eagle : n.spoken.greet, (t) => t);
+    let sp = fresh(n, kind === 'eagle' ? n.spoken.eagle : kind === 'call' ? n.spoken.call ?? [] : n.spoken.greet, (t) => t);
+    if (!sp.length && kind === 'call') sp = fresh(n, n.spoken.greet, (t) => t);
     if (!sp.length) return null;
     const t = sp[(Math.random() * sp.length) | 0];
     n.lastLine = t;
@@ -226,11 +237,12 @@ export function createCharactersImpl(): CharactersApi {
     return pool.filter((x) => time - (n.said.get(key(x)) ?? -1e9) >= LINE_COOLDOWN && key(x) !== n.lastLine);
   }
 
-  function trySay(n: Npc, kind: 'greet' | 'eagle'): boolean {
+  function trySay(n: Npc, kind: SayKind): boolean {
     if (time < speakingUntil) { n.pendingLine = kind; return false; }
     n.pendingLine = null;
     const fast = (ctx.player?.speed ?? 0) > 3 && !playerFlying();
-    const pool = fresh(n, kind === 'eagle' ? n.lines.eagle : fast ? n.lines.running : n.lines.greet, (l: Line) => l.t);
+    let pool = fresh(n, kind === 'eagle' ? n.lines.eagle : kind === 'call' ? n.lines.call ?? [] : fast ? n.lines.running : n.lines.greet, (l: Line) => l.t);
+    if (!pool.length && kind === 'call') pool = fresh(n, n.lines.greet, (l: Line) => l.t);
     if (!pool.length) return false; // ya dijo todo hace poco: saluda sin hablar
     const line = pool[(Math.random() * pool.length) | 0];
     n.lastLine = line.t;
@@ -403,19 +415,32 @@ export function createCharactersImpl(): CharactersApi {
 
   /** ¿qué tan malo es (x,z) para saludar? (Infinity = imposible). A un costado de la nena en pantalla, sin
    *  quedar detrás de ella, a la vista de la cámara, lejos de paredes y con el camino libre. */
-  function slotCost(n: Npc, x: number, z: number): number {
+  /** proyecta un punto (a la altura del pecho) a la pantalla: NDC en tmp; false si queda detrás de la cámara */
+  function project(x: number, z: number, h = 1.2): boolean {
+    tmp.set(x, ground(x, z) + h, z).project(ctx.camera);
+    return tmp.z < 1;
+  }
+
+  /** costo de un punto de saludo: a un costado de la nena en pantalla, dentro del cuadro ACTUAL, visible y lejos de paredes */
+  function slotCost(n: Npc, x: number, z: number, want = GREET_DIST): number {
     const p = playerPos(), cam = ctx.camera.position;
     if (blocked(x, z) || !clearLine(p.x, p.z, x, z)) return Infinity;
     const fx = p.x - cam.x, fz = p.z - cam.z, fl = Math.hypot(fx, fz) || 1;
     const dx = x - p.x, dz = z - p.z, d = Math.hypot(dx, dz) || 1;
+    if (d < MIN_DIST - 0.05) return Infinity;
     // ángulo respecto del eje cámara→nena (0 = justo detrás de ella)
     const ang = Math.acos(THREE.MathUtils.clamp((dx * fx + dz * fz) / (d * fl), -1, 1));
-    let cost = Math.abs(ang - 0.7) * 3 + Math.abs(d - GREET_DIST) * 0.8;
-    if (ang < 0.5) cost += 20; // escondido detrás de la nena
-    // en cuadro y con margen (no en el borde)
-    tmp.set(x, ground(x, z) + 1.2, z).project(ctx.camera);
-    if (tmp.z > 1 || Math.abs(tmp.x) > 0.78 || tmp.y < -0.9 || tmp.y > 0.75) cost += 10;
-    if (!clearLine(cam.x, cam.z, x, z)) cost += 12; // una casa entre la cámara y él
+    let cost = Math.abs(ang - 0.7) * 3 + Math.abs(d - want) * 0.8;
+    if (want === GREET_DIST) {
+      if (ang < 0.5) cost += 20; // escondido detrás de la nena
+    } else if (project(p.x, p.z, 1.0)) {
+      // de lejos: alcanza con que no quede tapado por ella en pantalla
+      const sx = tmp.x;
+      if (project(x, z, 1.0) && Math.abs(tmp.x - sx) < 0.16) cost += 20;
+    }
+    // dentro del cuadro actual y con margen (no en el borde)
+    if (!project(x, z) || Math.abs(tmp.x) > 0.78 || tmp.y < -0.9 || tmp.y > 0.75) cost += 40;
+    if (!clearLine(cam.x, cam.z, x, z)) cost += 20; // una casa entre la cámara y él
     // lejos de paredes
     for (let k = 0; k < 8; k++) {
       const a = (k / 8) * Math.PI * 2;
@@ -425,34 +450,97 @@ export function createCharactersImpl(): CharactersApi {
     return cost;
   }
 
+  /** eje cámara→nena (rumbo) */
+  function camAxis(): number {
+    const p = playerPos(), cam = ctx.camera.position;
+    let fx = p.x - cam.x, fz = p.z - cam.z;
+    if (Math.hypot(fx, fz) < 0.5) { const h = ctx.player?.heading ?? 0; fx = Math.sin(h); fz = -Math.cos(h); }
+    return Math.atan2(fx, -fz); // convención: adelante = (sin a, -cos a)
+  }
+
   /** lugar de llegada: a 2,5–3 m de la nena, a 35–45° del eje cámara→nena (a su izquierda o derecha en pantalla),
-   *  del lado libre y más lejos de paredes. Se recalcula seguido: si la cámara orbita, se reacomoda. */
+   *  dentro del cuadro actual, del lado libre y más lejos de paredes. Si contra una pared no hay ninguno bueno,
+   *  un lugar abierto a 4–4,5 m desde donde la llama. Se recalcula seguido: si la cámara orbita, se reacomoda. */
   function slotTarget(n: Npc): { x: number; z: number } {
     if (n.slotPos && time < n.slotT) return n.slotPos;
     const p = playerPos();
-    const cam = ctx.camera.position;
-    let fx = p.x - cam.x, fz = p.z - cam.z;
-    if (Math.hypot(fx, fz) < 0.5) { const h = ctx.player?.heading ?? 0; fx = Math.sin(h); fz = -Math.cos(h); }
-    const base = Math.atan2(fx, -fz); // convención: adelante = (sin a, -cos a)
+    const base = camAxis();
     const pref = n.slot % 2 === 0 ? 1 : -1; // cada uno prefiere un lado (si están los dos libres)
+    // si ya viene de un lado, ese lado (no cruzar por delante de ella)
+    let side0 = pref;
+    if (n.state === 'approach' || n.state === 'greet') {
+      const rel = Math.atan2(n.pos.x - p.x, -(n.pos.z - p.z)) - base;
+      side0 = Math.sin(rel) >= 0 ? 1 : -1;
+    }
     let best: { x: number; z: number } | null = null, bestCost = Infinity;
-    for (const side of [pref, -pref]) {
-      for (const da of [0.7, 0.62, 0.78, 0.9, 1.1]) {
-        for (const d of [GREET_DIST, 2.5, 3.0]) {
+    for (const side of [side0, -side0]) {
+      for (const da of [0.7, 0.62, 0.78, 0.9, 1.1, 1.3]) {
+        for (const d of [GREET_DIST, 2.6, 3.0]) {
           const a = base + side * da;
           const x = p.x + Math.sin(a) * d, z = p.z - Math.cos(a) * d;
-          const c = slotCost(n, x, z) + (side === pref ? 0 : 0.4);
+          const c = slotCost(n, x, z) + (side === side0 ? 0 : 0.8);
           if (c < bestCost) { bestCost = c; best = { x, z }; }
         }
       }
+    }
+    let far = false;
+    if (bestCost > 9) {
+      // contra una pared: mejor quedarse en lo abierto, a la vista, y llamarla
+      let fb: { x: number; z: number } | null = null, fc = Infinity;
+      for (const side of [side0, -side0]) {
+        for (const da of [0.15, 0.25, 0.35, 0.5, 0.7, 0.9, 1.15, 1.4]) {
+          for (const d of [CALL_DIST, 4.0, 4.4]) {
+            const a = base + side * da;
+            const x = p.x + Math.sin(a) * d, z = p.z - Math.cos(a) * d;
+            let c = slotCost(n, x, z, CALL_DIST);
+            if (side !== side0) c += 0.8;
+            // en lo abierto de verdad: castigar más las paredes cerca (a 2,5 m)
+            for (let k = 0; k < 8 && Number.isFinite(c); k++) {
+              const q = (k / 8) * Math.PI * 2;
+              if (blocked(x + Math.cos(q) * 2.5, z + Math.sin(q) * 2.5)) c += 1.5;
+            }
+            if (c < fc) { fc = c; fb = { x, z }; }
+          }
+        }
+      }
+      if (fb && fc + 2 < bestCost) { best = fb; bestCost = fc; far = true; }
     }
     if (!best) {
       const dx = n.pos.x - p.x, dz = n.pos.z - p.z, L = Math.hypot(dx, dz) || 1;
       best = { x: p.x + (dx / L) * GREET_DIST, z: p.z + (dz / L) * GREET_DIST };
     }
     n.slotPos = best;
+    n.slotFar = far;
     n.slotT = time + 0.4;
     return best;
+  }
+
+  /** viene de lejos y nadie lo ve: aparece justo afuera del borde del cuadro, adelante, del lado de su lugar,
+   *  para entrar corriendo por dentro del cuadro (y no rodeando por detrás de la cámara) */
+  function stageEntry(n: Npc): boolean {
+    const p = playerPos();
+    const tg = slotTarget(n);
+    const base = camAxis();
+    const side = Math.sin(Math.atan2(tg.x - p.x, -(tg.z - p.z)) - base) >= 0 ? 1 : -1;
+    let best: { x: number; z: number } | null = null, bc = Infinity;
+    for (const r of [12, 10.5, 13.5, 15, 17, 9]) {
+      for (let k = 2; k <= 14; k++) {
+        const a = base + side * k * 0.1;
+        const x = p.x + Math.sin(a) * r, z = p.z - Math.cos(a) * r;
+        if (!project(x, z, 0.9)) continue;
+        const ax = tmp.x * side;
+        if (ax < 1.04 || ax > 1.3) continue; // apenas afuera del borde lateral
+        if (blocked(x, z) || !clearLine(x, z, tg.x, tg.z)) continue;
+        project(x, z, 0); // los pies: que entre por encima de los botones de abajo (mapa, ¡Águila!)
+        const c = Math.abs(r - 12) * 0.5 + Math.abs(ax - 1.1) * 4 + Math.max(0, -0.25 - tmp.y) * 25;
+        if (c < bc) { bc = c; best = { x, z }; }
+      }
+    }
+    if (!best) return false;
+    n.pos.set(best.x, ground(best.x, best.z), best.z);
+    n.heading = Math.atan2(-(tg.x - best.x), -(tg.z - best.z));
+    n.stagedT = time;
+    return true;
   }
 
   /** saludando: mira a la nena, girado un poco hacia la cámara (3/4) para que se le vea la cara */
@@ -476,6 +564,7 @@ export function createCharactersImpl(): CharactersApi {
     n.meetCooldown -= dt;
     n.stateT -= dt;
     n.rig.lookUp = 0;
+    n.rig.waveArm = 0;
     n.curSpeed = 0;
 
     const home = homeOf(n);
@@ -513,10 +602,12 @@ export function createCharactersImpl(): CharactersApi {
         return;
       }
       case 'approach': {
+        // viene de lejos y no se lo ve: que entre corriendo por el borde del cuadro
+        if (n.hiddenT > 0.3 && distH > 9 && time - n.stagedT > 2.5) stageEntry(n);
         const tgt = slotTarget(n);
         const dT = Math.hypot(tgt.x - n.pos.x, tgt.z - n.pos.z);
-        const run = dT > 6;
-        const spd = run ? n.speed * 2.2 : n.speed;
+        const run = dT > WALK_NEAR;
+        const spd = run ? (n.look.build === 'kid' ? 3.2 : RUN_SPEED) : n.speed;
         let r: 'arrived' | 'moving' | 'blocked';
         if (dT > 20 && !clearLine(n.pos.x, n.pos.z, tgt.x, tgt.z) && n.road >= 0 && !index.empty) {
           // lejos y sin camino directo: ir por las calles hacia ella
@@ -525,12 +616,18 @@ export function createCharactersImpl(): CharactersApi {
           if (r === 'arrived') { advanceWaypoint(n, p); r = 'moving'; }
           if (r === 'blocked') { n.dir = (-n.dir) as 1 | -1; advanceWaypoint(n, p); }
         } else {
-          r = moveToward(n, tgt.x, tgt.z, spd, dt, 0.5);
+          r = moveToward(n, tgt.x, tgt.z, spd, dt, 0.3);
         }
+        // nunca más cerca que MIN_DIST: si el paso lo dejó adentro, frena en el borde
+        const ex = n.pos.x - p.x, ez = n.pos.z - p.z, eL = Math.hypot(ex, ez);
+        if (eL < MIN_DIST && eL > 1e-3) { const k = MIN_DIST / eL; const qx = p.x + ex * k, qz = p.z + ez * k; if (!blocked(qx, qz)) { n.pos.x = qx; n.pos.z = qz; } }
         n.rig.setAnim(r === 'moving' ? (run ? 'run' : 'walk') : 'idle');
+        n.rig.waveArm = distH < WAVE_FROM ? 1 : 0; // se lo ve venir saludando
         if (r === 'blocked') n.stuckT += dt; else n.stuckT = 0;
-        if (r === 'arrived' || (distH < GREET_DIST + 1.2 && r !== 'moving')) {
-          n.state = 'greet'; n.stateT = GREET_TIME; trySay(n, 'greet');
+        const nearEnough = distH < (n.slotFar ? CALL_DIST + 0.4 : GREET_DIST + 0.5);
+        if (r === 'arrived' || eL <= MIN_DIST + 0.05 || (nearEnough && r !== 'moving')) {
+          n.state = 'greet'; n.stateT = GREET_TIME; n.reslot = false;
+          trySay(n, n.slotFar ? 'call' : 'greet');
         } else if (n.stuckT > 2 || n.stateT <= 0 || (!homeOf(n) && distH > 30)) {
           n.state = 'wander'; n.cooldown = 6; n.meetCooldown = 30; n.stuckT = 0;
         }
@@ -539,11 +636,17 @@ export function createCharactersImpl(): CharactersApi {
       case 'greet': {
         // si la cámara orbitó y quedó escondido (detrás de ella, fuera de cuadro o tapado), se reacomoda
         const tg = slotTarget(n);
-        const bad = slotCost(n, n.pos.x, n.pos.z) > slotCost(n, tg.x, tg.z) + 6;
+        const bad = slotCost(n, n.pos.x, n.pos.z, n.slotFar ? CALL_DIST : GREET_DIST) > slotCost(n, tg.x, tg.z, n.slotFar ? CALL_DIST : GREET_DIST) + 6;
         const moved = (bad || n.reslot) && moveToward(n, tg.x, tg.z, n.speed * 1.4, dt, 0.35) === 'moving';
         n.reslot = moved;
-        if (!moved) faceGreet(n, dt);
-        n.rig.setAnim(moved ? 'walk' : 'wave');
+        if (!moved && distH < MIN_DIST - 0.15 && distH > 1e-3) {
+          // ella se le vino encima: un pasito atrás, sin darle la espalda
+          const k = Math.min(0.9 * dt, MIN_DIST - distH) / distH;
+          const qx = n.pos.x + (n.pos.x - p.x) * k, qz = n.pos.z + (n.pos.z - p.z) * k;
+          if (!blocked(qx, qz)) { n.pos.x = qx; n.pos.z = qz; n.curSpeed = 0.9; }
+        }
+        if (!n.reslot) faceGreet(n, dt);
+        n.rig.setAnim(n.reslot ? 'walk' : 'wave');
         if (n.pendingLine) trySay(n, n.pendingLine);
         if (distH > 8) n.stateT = Math.min(n.stateT, 0.3);
         if (n.stateT <= 0) {
@@ -592,7 +695,7 @@ export function createCharactersImpl(): CharactersApi {
       road: -1, idx: 0, dir: 1, free: null,
       offset: 2.2 + Math.random() * 2.2,
       speed: (look.build === 'kid' ? 1.0 : 1.25) * (0.85 + Math.random() * 0.3), curSpeed: 0,
-      label: null, portrait: null, lookV: new THREE.Vector3(), bubble: null, bubbleT: 0, pendingLine: null, lastLine: '', said: new Map(), reslot: false, animAcc: 0, hiddenT: 0, stuckT: 0,
+      label: null, portrait: null, lookV: new THREE.Vector3(), bubble: null, bubbleT: 0, pendingLine: null, lastLine: '', said: new Map(), reslot: false, slotFar: false, stagedT: -1e9, animAcc: 0, hiddenT: 0, stuckT: 0,
     };
     if (look.showLabel && look.label) {
       n.label = makeLabel(look.label, look.shirt);
@@ -626,7 +729,7 @@ export function createCharactersImpl(): CharactersApi {
         // solo en dev: para pruebas automáticas en el juego real (el render por software es muy lento)
         (window as unknown as Record<string, unknown>).__chars = { ctx, debug: debugNpcs, step: (dt: number, k: number) => { const pz = debugNpcs.paused; debugNpcs.paused = false; for (let i = 0; i < k; i++) api.update(dt); debugNpcs.paused = pz; } };
       }
-      debugNpcs.list = () => npcs.filter((n) => n.family).map((n) => ({ id: n.look.id, state: n.state, x: +n.pos.x.toFixed(1), y: +n.pos.y.toFixed(2), z: +n.pos.z.toFixed(1), h: +n.heading.toFixed(2), bubble: !!n.bubble, vis: inView(n.pos.x, n.pos.y, n.pos.z) }));
+      debugNpcs.list = () => npcs.filter((n) => n.family).map((n) => ({ id: n.look.id, state: n.state, x: +n.pos.x.toFixed(1), y: +n.pos.y.toFixed(2), z: +n.pos.z.toFixed(1), h: +n.heading.toFixed(2), bubble: !!n.bubble, far: n.slotFar, vis: inView(n.pos.x, n.pos.y, n.pos.z) }));
       ctx.camera.updateMatrixWorld();
       projM.multiplyMatrices(ctx.camera.projectionMatrix, ctx.camera.matrixWorldInverse);
       frustum.setFromProjectionMatrix(projM);
