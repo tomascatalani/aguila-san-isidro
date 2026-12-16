@@ -297,7 +297,12 @@ export class PlaceToast {
       this.root.innerHTML = '';
       const pill = el('div', 'ag-place-pill');
       const owner = CHARACTERS.find((c) => c.home && c.home === best!.id);
-      if (owner) pill.append(faceEl(owner.id, '🏠', 'ag-face ag-face-place'));
+      if (owner) {
+        const f = faceEl(owner.id, '🏠', 'ag-face ag-face-place');
+        const color = (best as Landmark & { color?: string }).color;
+        if (color) f.style.borderColor = color;
+        pill.append(f);
+      }
       const txt = el('div', 'ag-place-txt');
       txt.append(el('small', '', '📍 Estás cerca de'), Object.assign(el('b'), { textContent: name }));
       pill.append(txt);

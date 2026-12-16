@@ -2,12 +2,12 @@
 import type { GameContext, PlayerMode, UiApi } from '../core/types';
 import { CSS } from './styles';
 import { Controls } from './input';
-import { Compass, Gauges, Minimap, PlaceToast, el } from './hud';
+import { Compass, Gauges, Minimap, PlaceToast, el, watchSize } from './hud';
 import { Missions } from './missions';
 import { StartScreen } from './start';
 import { Confetti, sfx, unlockAudio } from './fx';
 import { Voice } from './voice';
-import { faceUrl } from './faces';
+import { faceEl, faceUrl } from './faces';
 import { longPress } from './longpress';
 
 export interface UiExtras {
@@ -29,7 +29,7 @@ export function createUi(): UiApi & UiExtras {
   const joy = el('div', 'ag-joy ag-ghost', '<div class="ag-joy-knob"></div><div class="ag-joy-hint">👆 Tocá y mové</div>');
   const knob = joy.firstElementChild as HTMLElement;
   const lookHint = el('div', 'ag-look-hint', '👉 Deslizá acá<br>para mirar');
-  const help = el('div', 'ag-help', 'Hacé <b>clic</b> para mirar con el mouse · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> mover · <kbd>Espacio</kbd> saltar · <kbd>Shift</kbd> correr · <kbd>E</kbd> águila · <kbd>Esc</kbd> soltar mouse');
+  const help = el('div', 'ag-help', '<span class="ag-hl">Hacé <b>clic</b> para mirar con el mouse · </span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> mover · <kbd>Espacio</kbd> saltar · <kbd>Shift</kbd> correr · <kbd>E</kbd> águila<span class="ag-hl"> · <kbd>Esc</kbd> soltar mouse</span>');
 
   const compass = new Compass();
   const minimap = new Minimap();
@@ -115,17 +115,31 @@ export function createUi(): UiApi & UiExtras {
     // si toca el águila durante el tutorial, ya aprendió: se termina todo
     if (tutoStep) { tutoStep = ''; tuto.className = 'ag-tuto'; missions.markAnnounced(); }
   };
-  controls.onFirstLook = () => { lookHint.style.opacity = '0'; };
+  // el cartel de "deslizá para mirar" se va solo (la cámara sigue a la nena; casi nunca mira con el dedo)
+  let lookHintT = 8;
+  const hideLookHint = () => { lookHintT = 0; lookHint.style.opacity = '0'; };
+  controls.onFirstLook = hideLookHint;
 
   // Cartel de logro
   let bannerT = 0;
   missions.onComplete = (text, all) => {
+    banner.classList.remove('ag-banner-small');
     banner.innerHTML = all ? '<span class="ag-banner-big">🏆🎉🏆</span><small>¡Todas las misiones!</small>' : `<span class="ag-banner-big">⭐🎉⭐</span><small>${text}</small>`;
     banner.classList.add('ag-show');
     bannerT = all ? 5 : 3.5;
     confetti.burst(all ? 400 : 240);
     setTimeout(() => confetti.burst(all ? 300 : 120), 600);
     sfx.win();
+  };
+  // festejo chico: encontró a alguien que no era la misión visible
+  missions.onFound = (text, face) => {
+    banner.innerHTML = '';
+    const big = el('span', 'ag-banner-big');
+    big.append(faceEl(face, '🙂', 'ag-face ag-banner-face'));
+    banner.append(big, Object.assign(el('small'), { textContent: text }));
+    banner.classList.add('ag-show', 'ag-banner-small');
+    bannerT = 2.5;
+    confetti.burst(90);
   };
   missions.onSay = (text, important, force) => voice.say(text, { prio: important ? 2 : 1, force });
   place.onPlace = (l, owner) => voice.say(owner ? `¡Mirá! La casa de ${owner}` : `¡Mirá! ${l.name}`, { prio: 0, repeatAfter: 90 });
@@ -170,7 +184,12 @@ export function createUi(): UiApi & UiExtras {
     playing = true;
     relayout();
     if (controls.enabled) controls.requestPointerLock();
-    setTimeout(() => { help.style.opacity = '0'; }, 14000);
+    // el cartel del lugar va arriba de la ayuda mientras se ve; después baja
+    let helpOn = true;
+    const syncHelp = () => root.style.setProperty('--hh', helpOn && controls.enabled && !root.classList.contains('ag-touch') ? `${help.offsetHeight + 10}px` : '0px');
+    watchSize(help, syncHelp);
+    syncHelp();
+    setTimeout(() => { help.style.opacity = '0'; helpOn = false; syncHelp(); }, 14000);
   };
 
   // Montar ya (antes de init) para mostrar la pantalla de carga mientras el mundo inicializa.
@@ -201,6 +220,10 @@ export function createUi(): UiApi & UiExtras {
       ctx = c;
       if (root.parentElement !== c.uiRoot) c.uiRoot.append(root);
       missions.setup(c);
+      // pruebas automáticas (?uidebug): acceso al contexto desde la consola
+      if (new URLSearchParams(location.search).has('uidebug')) (window as unknown as { __agctx: GameContext }).__agctx = c;
+      // voz para el resto del juego: prioridad normal, no corta la frase de la misión y no repite de más
+      c.say = (text: string) => voice.say(text, { prio: 1, repeatAfter: 8 });
       start.setReady();
     },
 
@@ -223,6 +246,7 @@ export function createUi(): UiApi & UiExtras {
       if (bannerT > 0 && (bannerT -= dt) <= 0) banner.classList.remove('ag-show');
       confetti.update(dt);
       if (!controls.enabled) return;
+      if (lookHintT > 0 && ((lookHintT -= dt) <= 0 || p.mode !== 'walk')) hideLookHint();
       const lms = ctx.world.landmarks ?? [];
       missions.update(dt, ctx);
       const target = missions.currentTarget();

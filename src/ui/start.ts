@@ -28,15 +28,22 @@ export class StartScreen {
     const hero = el('div', 'ag-hero');
     hero.append(faceEl('nena', '👧', 'ag-face ag-face-hero'), this.play);
     this.play.addEventListener('click', () => { if (!this.play.disabled) this.onPlay(); });
+    // PC sin mouse: Enter o Espacio también arrancan
+    window.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && !this.play.disabled && !this.root.classList.contains('ag-hidden') && !e.repeat) {
+        if (document.activeElement && document.activeElement !== this.play && (document.activeElement as HTMLElement).closest?.('.ag-howto')) return;
+        e.preventDefault(); this.onPlay();
+      }
+    });
     const howto = el('details', 'ag-howto');
     howto.innerHTML = `<summary>👪 Para grandes: cómo se juega</summary><div class="ag-howto-cards">
       <div class="ag-card ag-card-pc"><h3>💻 En la compu</h3>
         <p><span class="ag-i">🏃</span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> o flechas: moverte</p>
-        <p><span class="ag-i">🖱️</span>Mouse: mirar para todos lados</p>
-        <p><span class="ag-i">⬆️</span><kbd>Espacio</kbd> saltar / aletear</p>
+        <p><span class="ag-i">🖱️</span>Mouse (opcional): mirar alrededor. Sin mouse, la cámara sigue sola</p>
+        <p><span class="ag-i">⬆️</span><kbd>Espacio</kbd> saltar / aletear · <kbd>Enter</kbd> jugar</p>
         <p><span class="ag-i">💨</span><kbd>Shift</kbd> correr / bajar en picada</p>
         <p><span class="ag-i">🦅</span><kbd>E</kbd> ¡convertirte en águila!</p></div>
-      <div class="ag-card ag-card-touch"><h3>📱 En la tablet</h3>
+      <div class="ag-card ag-card-touch"><h3>📱 En el celular (acostado)</h3>
         <p><span class="ag-i">👈</span>Dedo a la izquierda: caminar</p>
         <p><span class="ag-i">👉</span>Deslizá a la derecha: mirar</p>
         <p><span class="ag-i">🦅</span>Botón naranja: ¡águila!</p>
