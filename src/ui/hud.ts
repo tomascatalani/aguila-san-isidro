@@ -13,6 +13,12 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', html = '') 
 };
 export { el };
 
+/** Llama a fn con el ancho del elemento cada vez que cambia (sin leer layout por frame). */
+export function watchSize(node: HTMLElement, fn: (w: number, h: number) => void) {
+  if (typeof ResizeObserver === 'undefined') { const f = () => fn(node.clientWidth, node.clientHeight); addEventListener('resize', f); requestAnimationFrame(f); return; }
+  new ResizeObserver((es) => { for (const e of es) fn(e.contentRect.width, e.contentRect.height); }).observe(node);
+}
+
 /** Rumbo (horario desde el norte) del vector (dx,dz). */
 export const bearing = (dx: number, dz: number) => Math.atan2(dx, -dz);
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -25,8 +31,11 @@ export class Compass {
   root = el('div', 'ag-compass');
   private strip = el('div', 'ag-compass-strip');
   private target = el('div', 'ag-compass-target');
-  private last = NaN;
+  private last = Infinity;
+  private lastOff = Infinity;
+  private half = 0; // medio ancho cacheado (evita forzar layout cada frame)
   constructor() {
+    watchSize(this.root, (w) => { this.half = w / 2 - 14; this.lastOff = Infinity; });
     const labels = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
     let html = '';
     for (let rep = -1; rep <= 1; rep++) {
@@ -42,23 +51,23 @@ export class Compass {
   }
   update(heading: number, px: number, pz: number, t: Target | null) {
     const h = wrap(heading * HEADING_SIGN);
-    if (Math.abs(h - this.last) > 0.002) {
+    if (!(Math.abs(h - this.last) <= 0.002)) {
       this.strip.style.transform = `translateX(${-h * PX_PER_RAD}px)`;
       this.last = h;
     }
     if (t) {
       const rel = wrap(bearing(t.x - px, t.z - pz) - h);
-      const half = this.root.clientWidth / 2 - 14;
-      const off = Math.max(-half, Math.min(half, rel * PX_PER_RAD));
-      this.target.textContent = t.icon;
-      this.target.style.transform = `translate(calc(-50% + ${off}px),-50%)`;
+      const off = Math.round(Math.max(-this.half, Math.min(this.half, rel * PX_PER_RAD)));
+      if (this.target.textContent !== t.icon) this.target.textContent = t.icon;
+      if (off !== this.lastOff) { this.target.style.transform = `translate(calc(-50% + ${off}px),-50%)`; this.lastOff = off; }
       this.target.style.opacity = '1';
     } else this.target.style.opacity = '0';
   }
 }
 
 // ----------------------------------------------------------------------------- Minimapa
-interface RoadBox { r: RoadPath; minX: number; maxX: number; minZ: number; maxZ: number; major: number }
+interface RoadBox { r: RoadPath; minX: number; maxX: number; minZ: number; maxZ: number; major: number; seen: number }
+const CELL = 250; // m, celda del índice espacial de calles
 export class Minimap {
   root = el('div', 'ag-minimap');
   private canvas = el('canvas');
@@ -66,10 +75,36 @@ export class Minimap {
   private boxes: RoadBox[] = [];
   private roadsRef: RoadPath[] | null = null;
   private roadsLen = -1;
+  private grid = new Map<number, RoadBox[]>();
+  private big: RoadBox[] = []; // calles enormes: se revisan siempre
+  private stamp = 0;
+  private css = 0;
+  private lastKey = '';
   private range = 250; // metros de radio (se suaviza)
   private acc = 1;
   constructor() {
     this.root.append(this.canvas);
+    watchSize(this.root, (w) => { this.css = w; this.lastKey = ''; });
+  }
+  private static key(cx: number, cz: number) { return (cx + 32768) * 65536 + (cz + 32768); }
+  /** Calles cuyo rectángulo toca el cuadrado de radio R, ordenadas por importancia. */
+  private query(px: number, pz: number, R: number): RoadBox[] {
+    const out: RoadBox[] = [];
+    const st = ++this.stamp;
+    for (const b of this.big) if (!(b.maxX < px - R || b.minX > px + R || b.maxZ < pz - R || b.minZ > pz + R)) { b.seen = st; out.push(b); }
+    const x0 = Math.floor((px - R) / CELL), x1 = Math.floor((px + R) / CELL);
+    const z0 = Math.floor((pz - R) / CELL), z1 = Math.floor((pz + R) / CELL);
+    for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
+      const cell = this.grid.get(Minimap.key(cx, cz));
+      if (!cell) continue;
+      for (const b of cell) {
+        if (b.seen === st) continue;
+        b.seen = st;
+        if (b.maxX < px - R || b.minX > px + R || b.maxZ < pz - R || b.minZ > pz + R) continue;
+        out.push(b);
+      }
+    }
+    return out.sort((a, b) => a.major - b.major);
   }
   private index(roads: RoadPath[]) {
     this.roadsRef = roads;
@@ -79,8 +114,22 @@ export class Minimap {
       for (const p of r.points) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z); }
       const k = r.kind.toLowerCase();
       const major = /motorway|trunk|primary/.test(k) ? 2 : /secondary|tertiary|avenue|avenida/.test(k) ? 1 : /foot|path|cycle|pedestrian|steps|track/.test(k) ? -1 : 0;
-      return { r, minX, maxX, minZ, maxZ, major };
-    }).sort((a, b) => a.major - b.major);
+      return { r, minX, maxX, minZ, maxZ, major, seen: 0 };
+    });
+    this.grid.clear();
+    this.big = [];
+    for (const b of this.boxes) {
+      // calles muy largas (autopistas) se cortan poco: se indexan por su rectángulo, acotado
+      const x0 = Math.floor(b.minX / CELL), x1 = Math.floor(b.maxX / CELL), z0 = Math.floor(b.minZ / CELL), z1 = Math.floor(b.maxZ / CELL);
+      if ((x1 - x0 + 1) * (z1 - z0 + 1) > 1500) { this.big.push(b); continue; }
+      for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
+        const k = Minimap.key(cx, cz);
+        let cell = this.grid.get(k);
+        if (!cell) this.grid.set(k, (cell = []));
+        cell.push(b);
+      }
+    }
+    this.lastKey = '';
   }
   update(dt: number, ctx: GameContext, landmarks: Landmark[], target: Target | null) {
     const { player, world } = ctx;
@@ -92,15 +141,19 @@ export class Minimap {
     this.acc = 0;
     if (world.roads !== this.roadsRef || (world.roads?.length ?? 0) !== this.roadsLen) this.index(world.roads ?? []);
 
-    const css = this.root.clientWidth || 150;
+    const px = player.position.x, pz = player.position.z;
+    const h = player.heading * HEADING_SIGN;
+    // nada cambió (quieta, mismo rumbo y zoom): no se redibuja
+    const key = `${Math.round(px * 2)},${Math.round(pz * 2)},${Math.round(h * 300)},${Math.round(this.range)},${flying},${target ? `${Math.round(target.x)},${Math.round(target.z)},${target.icon}` : ''},${landmarks.length}`;
+    if (key === this.lastKey) return;
+    this.lastKey = key;
+    const css = this.css || 150;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const size = Math.round(css * dpr);
     if (this.canvas.width !== size) { this.canvas.width = size; this.canvas.height = size; }
     const g = this.g;
     const c = size / 2;
     const s = c / this.range; // px por metro
-    const px = player.position.x, pz = player.position.z;
-    const h = player.heading * HEADING_SIGN;
 
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.fillStyle = '#b8e0a0';
@@ -115,11 +168,11 @@ export class Minimap {
     const far = this.range > 500; // volando: menos detalle
     const styles: Record<number, [string, number]> = { [-1]: ['#e9f5df', 1.5], 0: ['#ffffff', far ? 1.5 : 3], 1: ['#fff3bf', far ? 3 : 4.5], 2: ['#ffd43b', far ? 4.5 : 6] };
     // contorno para las calles normales/grandes
+    const near = this.query(px, pz, R);
     for (const pass of [0, 1]) {
       let cur = 99;
       g.beginPath();
-      for (const b of this.boxes) {
-        if (b.maxX < px - R || b.minX > px + R || b.maxZ < pz - R || b.minZ > pz + R) continue;
+      for (const b of near) {
         if (b.major < 0 && (pass === 0 || far)) continue;
         if (pass === 0 && far && b.major === 0) continue;
         if (b.major !== cur) {
@@ -227,7 +280,9 @@ export class PlaceToast {
     const name = best?.name ?? '';
     if (name && name !== this.current) {
       this.root.innerHTML = '';
-      this.root.append('📍 Estás cerca de: ', Object.assign(el('b'), { textContent: name }));
+      const pill = el('div', 'ag-place-pill');
+      pill.append(el('small', '', '📍 Estás cerca de'), Object.assign(el('b'), { textContent: name }));
+      this.root.append(pill);
       this.root.classList.add('ag-show');
       this.timer = 5;
     }

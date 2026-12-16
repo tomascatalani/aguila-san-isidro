@@ -10,7 +10,14 @@ const JOY_RADIUS = 60;
 type Btn = 'jump' | 'sprint';
 
 export class Controls {
-  enabled = false;
+  private on = false;
+  /** false = menú o cartel de "girá el teléfono": no se lee nada y se sueltan los toques. */
+  get enabled() { return this.on; }
+  set enabled(v: boolean) {
+    if (v === this.on) return;
+    this.on = v;
+    if (!v) { this.releaseAll(); if (document.pointerLockElement === this.layer) document.exitPointerLock(); }
+  }
   touchMode: boolean;
   onTouchModeChange: (touch: boolean) => void = () => {};
   onTransform: () => void = () => {};
@@ -28,6 +35,7 @@ export class Controls {
   private mouseDrag: { id: number; x: number; y: number } | null = null;
   private looked = false;
   private lockSkip = 0;
+  private holdResets: (() => void)[] = [];
 
   constructor(private layer: HTMLElement, private joy: HTMLElement, private knob: HTMLElement) {
     this.touchMode = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 1 && !matchMedia('(pointer: fine)').matches;
@@ -58,14 +66,15 @@ export class Controls {
     for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, (e) => e.preventDefault(), { passive: false } as AddEventListenerOptions);
     document.addEventListener('touchmove', (e) => { if (e.touches.length > 1 || (e.target as Element)?.closest?.('.ag-layer,.ag-btn')) e.preventDefault(); }, { passive: false });
     document.addEventListener('dblclick', (e) => e.preventDefault());
-    this.placeGhostJoy();
-    window.addEventListener('resize', () => this.placeGhostJoy());
+    // Al girar la pantalla los toques en curso no son confiables: se sueltan todos.
+    window.addEventListener('orientationchange', () => this.releaseAll());
   }
 
   /** Botón mantenido (saltar / correr). */
   bindHold(el: HTMLElement, which: Btn) {
     const ids = new Set<number>();
     const sync = () => { this.btn[which] = ids.size > 0; el.classList.toggle('ag-pressed', ids.size > 0); };
+    this.holdResets.push(() => { ids.clear(); sync(); });
     el.addEventListener('pointerdown', (e) => {
       e.preventDefault(); e.stopPropagation();
       this.noteTouch(e);
@@ -108,6 +117,7 @@ export class Controls {
   releaseAll() {
     this.keys.clear();
     this.btn.jump = this.btn.sprint = false;
+    for (const f of this.holdResets) f();
     this.joyId = -1; this.joyVec = { x: 0, y: 0 }; this.showJoy(false);
     this.looks.clear(); this.mouseDrag = null;
   }
@@ -148,7 +158,7 @@ export class Controls {
 
   private noteTouch(e: PointerEvent) {
     const touch = e.pointerType !== 'mouse';
-    if (touch !== this.touchMode) { this.touchMode = touch; this.onTouchModeChange(touch); this.placeGhostJoy(); }
+    if (touch !== this.touchMode) { this.touchMode = touch; this.onTouchModeChange(touch); }
   }
 
   private addLook(dx: number, dy: number) {
@@ -215,14 +225,9 @@ export class Controls {
 
   private showJoy(on: boolean) {
     this.joy.classList.toggle('ag-show', on);
-    if (!on) { this.knob.style.transform = ''; this.placeGhostJoy(); }
+    this.joy.classList.toggle('ag-ghost', !on);
+    if (!on) { this.knob.style.transform = ''; this.joy.style.left = this.joy.style.top = ''; }
   }
 
-  /** Joystick "fantasma" en su lugar típico para que se entienda dónde tocar. */
-  private placeGhostJoy() {
-    if (this.joyId >= 0) return;
-    const h = this.layer.clientHeight || window.innerHeight;
-    this.joy.style.left = '130px';
-    this.joy.style.top = `${h - 140}px`;
-  }
+  // El joystick "fantasma" (en reposo) se ubica por CSS, respetando la zona segura.
 }

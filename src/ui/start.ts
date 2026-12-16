@@ -22,20 +22,23 @@ export class StartScreen {
     this.play.textContent = 'Cargando el mapa…';
     this.play.addEventListener('click', () => { if (!this.play.disabled) this.onPlay(); });
     const howto = el('div', 'ag-howto', `
-      <div class="ag-card"><h3>💻 En la compu</h3>
+      <div class="ag-card ag-card-pc"><h3>💻 En la compu</h3>
         <p><span class="ag-i">🏃</span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> o flechas: moverte</p>
         <p><span class="ag-i">🖱️</span>Mouse: mirar para todos lados</p>
         <p><span class="ag-i">⬆️</span><kbd>Espacio</kbd> saltar / aletear</p>
         <p><span class="ag-i">💨</span><kbd>Shift</kbd> correr / bajar en picada</p>
         <p><span class="ag-i">🦅</span><kbd>E</kbd> ¡convertirte en águila!</p></div>
-      <div class="ag-card"><h3>📱 En la tablet</h3>
+      <div class="ag-card ag-card-touch"><h3>📱 En la tablet</h3>
         <p><span class="ag-i">👈</span>Dedo a la izquierda: caminar</p>
         <p><span class="ag-i">👉</span>Deslizá a la derecha: mirar</p>
         <p><span class="ag-i">🦅</span>Botón naranja: ¡águila!</p>
         <p><span class="ag-i">⬆️</span>Botón azul: saltar / aletear</p>
         <p><span class="ag-i">💨</span>Botón verde: correr / picada</p></div>`);
     const credit = el('div', 'ag-credit', 'Mapa © colaboradores de OpenStreetMap · Imágenes Esri World Imagery');
-    this.root.append(title, sub, this.play, this.bar, howto, credit);
+    // contenido en una columna con márgenes automáticos: centrado si entra, desplazable si no
+    const col = el('div', 'ag-start-col');
+    col.append(title, sub, this.play, this.bar, howto, credit);
+    this.root.append(col);
   }
 
   setProgress(text: string, frac?: number) {
