@@ -17,7 +17,7 @@ import { CESIUM_ION_TOKEN } from '../core/config';
 interface ChunkState {
   key: string; cx: number; cz: number;
   data?: ChunkData; loading?: boolean; crowns?: boolean;
-  built?: boolean; group?: THREE.Group; trees?: TreeSet | null; greens?: THREE.Mesh[]; roadMeshes?: THREE.Mesh[]; detail?: THREE.Mesh[]; cars?: Float32Array; solidsDone?: boolean;
+  built?: boolean; group?: THREE.Group; trees?: TreeSet | null; greens?: THREE.Mesh[]; roadMeshes?: THREE.Mesh[]; detail?: THREE.Mesh[]; cars?: Float32Array; carBox?: number[]; solidsDone?: boolean;
 }
 
 export interface WorldDebug {
@@ -134,7 +134,7 @@ class World implements WorldApi {
     this.nearCrowns.setColorAt(0, new THREE.Color());
     this.osmRoot.add(this.nearCrowns);
     this.carR = this.low ? 90 : 200;
-    this.nearCars = new THREE.InstancedMesh(carGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.25 }), this.low ? 120 : 500);
+    this.nearCars = new THREE.InstancedMesh(carGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.25 }), this.low ? 300 : 600);
     this.nearCars.count = 0; this.nearCars.frustumCulled = false; this.nearCars.name = 'near-cars';
     this.nearCars.castShadow = !this.low && ctx.renderer.shadowMap.enabled;
     this.nearCars.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -378,12 +378,12 @@ class World implements WorldApi {
     c.loading = true; this.loadingCount++;
     try {
       c.data = await loadJson<ChunkData>(`chunks/${c.key}.json`);
-      // especie con +8 = tronco sólido: lo publico en la grilla y dejo la especie limpia
+      // especie con +8 = marca de tronco del horneado: se limpia. Lo sólido tiene que coincidir con lo dibujado:
+      // TODOS los árboles que esta calidad dibuja (en 'low', uno de cada dos o los altos, igual que buildTrees) son obstáculo.
       const tr = c.data.t;
       for (let i = 0; i + 3 < tr.length; i += 4) {
-        if (tr[i + 3] < 8) continue;
-        tr[i + 3] -= 8;
-        if (tr[i + 2] < 5) continue;
+        if (tr[i + 3] >= 8) tr[i + 3] -= 8;
+        if (this.low && !((i / 4) % 2 === 0 || tr[i + 2] > 13)) continue;
         const k = (Math.floor(tr[i] / 2) + 8192) * 16384 + (Math.floor(tr[i + 1] / 2) + 8192);
         let a = this.trunks.get(k); if (!a) this.trunks.set(k, (a = []));
         a.push(tr[i], tr[i + 1]);
@@ -392,7 +392,12 @@ class World implements WorldApi {
       // autos estacionados (lista determinista): se dibujan solo cerca, pero son obstáculos siempre
       let seed = 7; for (const ch of c.key) seed = seed * 31 + ch.charCodeAt(0);
       c.cars = carSlots(c.data.r, this.meta.kinds, (x, z) => this.bakedGround(x, z), seed, (x, z) => this.landmarks.some((l) => l.id.startsWith('casa-') && Math.hypot(l.x - x, l.z - z) < 16) || this.inHomeLot(x, z, 3));
-      for (let i = 0; i < c.cars.length; i += 5) this.addProp(c.cars[i], c.cars[i + 2], 0.92, 2.2, c.cars[i + 3], c.cars[i + 1] + 1.45);
+      const bb = [Infinity, Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < c.cars.length; i += 5) {
+        this.addProp(c.cars[i], c.cars[i + 2], 0.92, 2.2, c.cars[i + 3], c.cars[i + 1] + 1.45);
+        bb[0] = Math.min(bb[0], c.cars[i]); bb[1] = Math.min(bb[1], c.cars[i + 2]); bb[2] = Math.max(bb[2], c.cars[i]); bb[3] = Math.max(bb[3], c.cars[i + 2]);
+      }
+      c.carBox = bb;
     } catch (e) { console.warn(e); } finally { c.loading = false; this.loadingCount--; }
   }
 
@@ -424,7 +429,10 @@ class World implements WorldApi {
     const gh = (x: number, z: number) => this.bakedGround(x, z);
     const b = buildBuildings(c.data.b, gh, this.mats, (x, z) => this.inHomeLot(x, z, 1.5), low);
     for (const m of b.meshes) { m.castShadow = this.ctx.renderer.shadowMap.enabled; m.receiveShadow = !low; g.add(m); }
-    if (!c.solidsDone) for (const s of b.solids) this.solids.add(makeSolid(s.ring, s.top, s.ridge));
+    if (!c.solidsDone) {
+      for (const s of b.solids) this.solids.add(makeSolid(s.ring, s.top, s.ridge));
+      for (const f of b.fences) this.addProp(f.x, f.z, f.hx, f.hz, f.yaw, f.top);
+    }
     c.solidsDone = true;
     c.roadMeshes = [...buildRoads(c.data.r, this.meta.kinds, gh, this.mats, true, low), ...buildSmallWater(c.data.w, gh, this.mats)];
     for (const m of c.roadMeshes) g.add(m);
@@ -490,7 +498,12 @@ class World implements WorldApi {
       const d = Math.max(0, Math.hypot(c.cx - cam.position.x, c.cz - cam.position.z) - 250);
       c.group.visible = d < chunkMax;
       if (c.roadMeshes) for (const m of c.roadMeshes) m.visible = d < (low ? 600 : 1200);
-      if (c.detail) for (const m of c.detail) m.visible = d < 600 && Math.hypot(m.userData.cx - cam.position.x, m.userData.cz - cam.position.z) - 88 < (low ? 140 : 420);
+      if (c.detail) for (const m of c.detail) {
+        // distancia de la cámara a la celda de 125 m: completo cerca (en 'low' ~60 m alrededor), mínimo en la media distancia
+        const nd = Math.hypot(Math.max(Math.abs(m.userData.cx - cam.position.x) - 62.5, 0), Math.max(Math.abs(m.userData.cz - cam.position.z) - 62.5, 0));
+        const near = nd < (low ? 60 : 330);
+        m.visible = d < 600 && (m.userData.far ? !near && nd < 200 : near);
+      }
       if (c.greens) for (const m of c.greens) m.visible = greensOn && d < 600;
       if (!c.trees) continue;
       c.trees.group.visible = d < treeMax;
@@ -534,18 +547,28 @@ class World implements WorldApi {
     // autos estacionados
     const CR = this.carR, CR2 = CR * CR, cm = this.nearCars, cap2 = cm.instanceMatrix.count;
     const m4 = new THREE.Matrix4(), col = new THREE.Color();
+    const cand: number[] = [], candI: number[] = [], candA: Float32Array[] = [];
     let k = 0;
     if (cam.y - this.bakedGround(cam.x, cam.z) < 120) for (const c of this.chunks.values()) {
-      if (!c.cars || !c.group?.visible) continue;
-      const dx = Math.max(c.cx - S / 2 - cam.x, 0, cam.x - c.cx - S / 2), dz = Math.max(c.cz - S / 2 - cam.z, 0, cam.z - c.cz - S / 2);
+      // (los autos salen de las calles del chunk, que pueden pasarse de su cuadrado: se usa la caja de los autos;
+      // tampoco importa si el chunk ya está construido: si bloquean, se dibujan)
+      if (!c.cars || !c.carBox) continue;
+      const bb = c.carBox;
+      const dx = Math.max(bb[0] - cam.x, 0, cam.x - bb[2]), dz = Math.max(bb[1] - cam.z, 0, cam.z - bb[3]);
       if (dx * dx + dz * dz > CR2) continue;
       const a = c.cars;
-      for (let i = 0; i < a.length && k < cap2; i += 5) {
-        const x = a[i] - cam.x, z = a[i + 2] - cam.z;
-        if (x * x + z * z > CR2) continue;
-        m4.makeRotationY(a[i + 3]); m4.setPosition(a[i], a[i + 1], a[i + 2]);
-        cm.setMatrixAt(k, m4); cm.setColorAt(k, col.set(CAR_COLORS[a[i + 4]])); k++;
+      for (let i = 0; i < a.length; i += 5) {
+        const x = a[i] - cam.x, z = a[i + 2] - cam.z, d2 = x * x + z * z;
+        if (d2 <= CR2) { cand.push(d2); candI.push(i); candA.push(a); }
       }
+    }
+    // los más cercanos primero si no entran todos (los cercanos son los que la nena puede tocar)
+    const nC = cand.length, ord = Array.from({ length: nC }, (_, j) => j);
+    if (nC > cap2) ord.sort((p, q) => cand[p] - cand[q]);
+    for (let j = 0; j < nC && k < cap2; j++) {
+      const i = candI[ord[j]], a = candA[ord[j]];
+      m4.makeRotationY(a[i + 3]); m4.setPosition(a[i], a[i + 1], a[i + 2]);
+      cm.setMatrixAt(k, m4); cm.setColorAt(k, col.set(CAR_COLORS[a[i + 4]])); k++;
     }
     cm.count = k; cm.instanceMatrix.needsUpdate = true; cm.instanceColor!.needsUpdate = true;
   }

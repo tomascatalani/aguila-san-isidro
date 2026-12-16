@@ -114,8 +114,11 @@ function polyArea(pts: P2[]) { let A = 0; for (let i = 0; i < pts.length; i++) {
 export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: number) => number, mats: Materials, exclude: (x: number, z: number) => boolean, low = false) {
   const walls = new Emit(new GeoBuf()), roofs = new Emit(new GeoBuf());
   // detalle cercano en celdas de 125 m: se muestra solo alrededor de la cámara (miles de ventanas por chunk)
-  const DC = 125, detCells = new Map<string, { e: Emit; cx: number; cz: number }>();
-  let det: Emit = new Emit(new GeoBuf());
+  // detalle cercano en celdas de 125 m: completo (igual en las dos calidades) cerca de la cámara; en 'low', además,
+  // una versión mínima (vidrios, puertas, zócalo, vidrieras) para la media distancia
+  const DC = 125, detCells = new Map<string, { e: Emit; f: Emit | null; cx: number; cz: number }>();
+  let det: Emit = new Emit(new GeoBuf()), detF: Emit | null = null;
+  const fences: { x: number; z: number; hx: number; hz: number; yaw: number; top: number }[] = [];
   const solids: BuiltBuilding[] = [];
   const WUV = PLAIN_WALL_UV, RUV = PLAIN_ROOF_UV;
   const cWall = new THREE.Color(), cRoof = new THREE.Color(), cTmp = new THREE.Color(), cTrim = new THREE.Color('#f4f2ec');
@@ -125,7 +128,8 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
   const windowAt = (ax: number, az: number, ux: number, uz: number, nx: number, nz: number, along: number, y: number, w: number, hgt: number, shutters: boolean) => {
     det.wallRect(ax, az, ux, uz, nx, nz, along, w + 0.24, y - 0.12, y + hgt + 0.12, 0.03, cTrim);
     det.wallRect(ax, az, ux, uz, nx, nz, along, w, y, y + hgt, 0.05, cGlass);
-    if (shutters && !low) {
+    detF?.wallRect(ax, az, ux, uz, nx, nz, along, w, y, y + hgt, 0.05, cGlass);
+    if (shutters) {
       det.wallRect(ax, az, ux, uz, nx, nz, along - w / 2 - 0.12 - w / 4, w / 2, y - 0.05, y + hgt + 0.05, 0.04, cShut);
       det.wallRect(ax, az, ux, uz, nx, nz, along + w / 2 + 0.12 + w / 4, w / 2, y - 0.05, y + hgt + 0.05, 0.04, cShut);
     }
@@ -137,6 +141,7 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
     const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L;
     if (garage) { // portón de garaje
       det.wallRect(a[0], a[1], ux, uz, n[0], n[1], L / 2, Math.min(2.8, L - 0.6), g0, g0 + 2.2, 0.04, cTmp.set(r < 0.5 ? '#ecebe6' : '#6b4b33'));
+      detF?.wallRect(a[0], a[1], ux, uz, n[0], n[1], L / 2, Math.min(2.8, L - 0.6), g0, g0 + 2.2, 0.04, cTmp);
       return;
     }
     const slots = Math.max(1, Math.min(4, Math.floor(L / 2.7)));
@@ -148,6 +153,7 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
         if (f === 0 && k === doorSlot) {
           det.wallRect(a[0], a[1], ux, uz, n[0], n[1], along, 1.25, g0 - 0.1, g0 + 2.3, 0.03, cTrim);
           det.wallRect(a[0], a[1], ux, uz, n[0], n[1], along, 0.95, g0 + 0.15, g0 + 2.15, 0.05, cDoor);
+          detF?.wallRect(a[0], a[1], ux, uz, n[0], n[1], along, 0.95, g0 + 0.15, g0 + 2.15, 0.05, cDoor);
           // escalón
           const px = a[0] + ux * along + n[0] * 0.45, pz = a[1] + uz * along + n[1] * 0.45;
           det.box(px, pz, ux, uz, 0.85, 0.42, g0 - 0.3, g0 + 0.16, cTmp.set('#c9c3b8'), [0, 0]);
@@ -203,8 +209,8 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
     if (exclude(cx, cz)) continue;
     {
       const ix = Math.floor(cx / DC), iz = Math.floor(cz / DC), k = ix + '_' + iz;
-      let cell = detCells.get(k); if (!cell) detCells.set(k, (cell = { e: new Emit(new GeoBuf()), cx: (ix + 0.5) * DC, cz: (iz + 0.5) * DC }));
-      det = cell.e;
+      let cell = detCells.get(k); if (!cell) detCells.set(k, (cell = { e: new Emit(new GeoBuf()), f: low ? new Emit(new GeoBuf()) : null, cx: (ix + 0.5) * DC, cz: (iz + 0.5) * DC }));
+      det = cell.e; detF = cell.f;
     }
     const r1 = hash(cx, cz), r2 = hash(cz, cx), r3 = hash(cx * 1.7, cz * 0.3), r4 = hash(cz * 2.1 + 3, cx);
     const procFront = (flags & 2) !== 0 && n === 4;
@@ -274,7 +280,8 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
         if (minH <= 0) {
           // zócalo y cornisa de otro color
           det.wallRect(a[0], a[1], ux, uz, nx, nz, mid, L + 0.04, yb, g0 + 0.5, 0.03, cTmp.copy(cWall).multiplyScalar(brick ? 0.72 : 0.62));
-          if (!low) det.wallRect(a[0], a[1], ux, uz, nx, nz, mid, L + 0.1, yt - 0.28, yt, 0.06, brick ? cTrim : cTmp.copy(cWall).multiplyScalar(0.8));
+          detF?.wallRect(a[0], a[1], ux, uz, nx, nz, mid, L + 0.04, yb, g0 + 0.5, 0.03, cTmp);
+          det.wallRect(a[0], a[1], ux, uz, nx, nz, mid, L + 0.1, yt - 0.28, yt, 0.06, brick ? cTrim : cTmp.copy(cWall).multiplyScalar(0.8));
         }
         // ventanas / puerta / portón
         const isFront = !!front && nx * front[0] + nz * front[1] > 0.7;
@@ -320,7 +327,7 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
           det.box(fmx + ux * off + front[0] * pd / 2, fmz + uz * off + front[1] * pd / 2, ux, uz, pw, pd / 2, g0 - 0.3, g0 + 0.12, cTmp.set('#b9a58c'), [0, 0]); // piso de la galería
         }
         // jardín delantero: arbustos y cantero con flores
-        if (garden >= 2 && !low) {
+        if (garden >= 2) {
           const gcol = cTmp.set(r3 < 0.5 ? '#3e6a2c' : '#4f7a35');
           for (const sd of [-1, 1]) {
             const px = fmx + ux * sd * (rect.hu - 0.7) + front[0] * 0.9, pz = fmz + uz * sd * (rect.hu - 0.7) + front[1] * 0.9;
@@ -334,10 +341,12 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
           const mx = fmx + front[0] * (garden - 0.3), mz = fmz + front[1] * (garden - 0.3);
           const len = rect.hu * 2 + 3;
           const gy = ground(mx, mz);
-          if (r1 < 0.7) det.box(mx, mz, ux, uz, len / 2, 0.3, gy - 0.2, gy + 0.95, cTmp.set(r2 < 0.5 ? '#3f6b2e' : '#4b7834'), [0, 0], !low);
+          // el cerco es obstáculo (misma caja que se dibuja)
+          fences.push({ x: mx, z: mz, hx: len / 2, hz: r1 < 0.7 ? 0.3 : 0.1, yaw: Math.atan2(-uz, ux), top: gy + (r1 < 0.7 ? 0.95 : 1.1) });
+          if (r1 < 0.7) det.box(mx, mz, ux, uz, len / 2, 0.3, gy - 0.2, gy + 0.95, cTmp.set(r2 < 0.5 ? '#3f6b2e' : '#4b7834'), [0, 0], true);
           else {
             det.box(mx, mz, ux, uz, len / 2, 0.1, gy - 0.2, gy + 0.45, cTmp.copy(cWall), [0, 0], true);
-            if (!low) {
+            {
               det.box(mx, mz, ux, uz, len / 2, 0.025, gy + 1.05, gy + 1.1, cDark, [0, 0], true);
               for (let s2 = -len / 2; s2 <= len / 2 + 0.01; s2 += 0.6) det.box(mx + ux * s2, mz + uz * s2, ux, uz, 0.02, 0.02, gy + 0.45, gy + 1.08, cDark, [0, 0], false);
             }
@@ -377,6 +386,7 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
       const storefront = shop && L > 4 && (procN ? nx * procN[0] + nz * procN[1] > 0.7 : longest.includes(i));
       if (storefront && minH <= 0) {
         det.wallRect(a[0], a[1], ux, uz, nx, nz, L / 2, L - 0.8, g0 + 0.3, g0 + 2.9, 0.04, cTmp.set('#34404a'));
+        detF?.wallRect(a[0], a[1], ux, uz, nx, nz, L / 2, L - 0.8, g0 + 0.3, g0 + 2.9, 0.04, cTmp);
         // toldo inclinado
         const ac = cTmp.set(AWNINGS[Math.floor(hash(cx + i, cz) * AWNINGS.length)]);
         const P = (s: number, out: number, y: number) => new THREE.Vector3(a[0] + ux * s + nx * out, y, a[1] + uz * s + nz * out);
@@ -384,7 +394,7 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
         det.wallRect(a[0], a[1], ux, uz, nx, nz, L / 2, L - 0.8, g0 + 2.45, g0 + 2.75, 1.5, ac);
         // ventanas arriba si hay primer piso
         if (h > 6) for (let k = 0; k < Math.floor(L / 3); k++) windowAt(a[0], a[1], ux, uz, nx, nz, (k + 0.5) * (L / Math.floor(L / 3)), g0 + 4.0, 1.2, 1.3, false);
-      } else if ((shop || kind === 6) && L > 3 && !low) {
+      } else if ((shop || kind === 6) && L > 3) {
         for (let k = 0; k < Math.floor(L / 3.5); k++) windowAt(a[0], a[1], ux, uz, nx, nz, (k + 0.5) * (L / Math.floor(L / 3.5)), g0 + 1.0, 1.1, 1.4, false);
       }
       perim += L;
@@ -418,8 +428,14 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
   const meshes: THREE.Mesh[] = [];
   const add = (gb: GeoBuf, m: THREE.Material, near = false, name = '') => { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.name = name; me.castShadow = true; me.receiveShadow = true; if (near) me.userData.near = 1; meshes.push(me); } };
   add(walls.b, mats.wallHouse, false, 'paredes'); add(roofs.b, mats.roofTile, false, 'techos');
-  for (const cell of detCells.values()) { add(cell.e.b, mats.detail, true, 'detalle'); const me = meshes[meshes.length - 1]; if (me?.name === 'detalle' && me.userData.cx === undefined) { me.userData.cx = cell.cx; me.userData.cz = cell.cz; } }
-  return { meshes, solids };
+  for (const cell of detCells.values()) {
+    for (const [e, nm] of [[cell.e, 'detalle'], [cell.f, 'detalle-lejos']] as const) {
+      if (!e) continue;
+      const n0 = meshes.length; add(e.b, mats.detail, true, nm);
+      if (meshes.length > n0) { const me = meshes[meshes.length - 1]; me.userData.cx = cell.cx; me.userData.cz = cell.cz; me.userData.far = nm === 'detalle-lejos'; }
+    }
+  }
+  return { meshes, solids, fences };
 }
 
 // ------------------ calles ------------------
