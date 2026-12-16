@@ -1,0 +1,14 @@
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/data/*
+  Cache-Control: public, max-age=3600
+
+/faces/*
+  Cache-Control: public, max-age=3600
+
+/models/*
+  Cache-Control: public, max-age=3600
+
+/homes/*
+  Cache-Control: public, max-age=3600

@@ -204,7 +204,13 @@ export class MaquetaGround {
       const dx = Math.max(c.x0 - cam.x, 0, cam.x - (c.x0 + S)), dz = Math.max(c.z0 - cam.z, 0, cam.z - (c.z0 + S));
       const d = Math.hypot(dx, dz);
       c.mesh.visible = d < maxD;
-      if (c.state === 0) pend.push({ c, d });
+      if (c.state === 0 && d < maxD + 300) pend.push({ c, d });
+      else if (c.state === 2 && d > maxD + 900 && c.mat.map) {
+        // lejos: se libera la textura (se vuelve a pedir si la cámara regresa)
+        c.mat.map.dispose(); c.mat.map = null;
+        c.mat.color.copy(new THREE.Color(this.gm.lot).multiply(new THREE.Color(GROUND_TINT))); c.mat.needsUpdate = true;
+        c.state = 0;
+      }
     }
     this.far.visible = near === 0;
     if (pend.length && this.inflight < 4) {

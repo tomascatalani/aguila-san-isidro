@@ -458,7 +458,9 @@ export function buildHome(id: string, sx: number, sz: number, fx: number, fz: nu
   const trimM = new THREE.MeshStandardMaterial({ color: spec.trim, roughness: 0.6 });
   const glassM = new THREE.MeshStandardMaterial({ color: '#6f93ad', roughness: 0.08, metalness: 0.4, envMapIntensity: 1.3 });
   const woodM = new THREE.MeshStandardMaterial({ color: '#6b4329', roughness: 0.7 });
-  const shutM = new THREE.MeshStandardMaterial({ color: spec.shutter, roughness: 0.7 });
+  // postigos, puerta y alerito del color del personaje: la casa se reconoce de lejos
+  const shutM = new THREE.MeshStandardMaterial({ color, roughness: 0.6 });
+  const colorM = new THREE.MeshStandardMaterial({ color, roughness: 0.5, emissive: color, emissiveIntensity: 0.15 });
   const roofMats = new Map<string, THREE.MeshStandardMaterial>();
   const roofM = (c: string) => { let m = roofMats.get(c); if (!m) { m = new THREE.MeshStandardMaterial({ color: c, roughness: 0.75, metalness: 0.05 }); roofMats.set(c, m); } return m; };
   const add = (geo: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z: number, ry = 0) => {
@@ -549,10 +551,12 @@ export function buildHome(id: string, sx: number, sz: number, fx: number, fz: nu
   // puerta principal con marco, escalón y alerito
   const v0 = vs[0], dz = v0.f[0], dx = X(spec.door);
   box(1.35, 2.35, 0.1, trimM, dx, 1.17, dz - 0.04);
-  box(1.0, 2.15, 0.1, woodM, dx, 1.07, dz - 0.09);
+  box(1.0, 2.15, 0.1, colorM, dx, 1.07, dz - 0.09);
   add(new THREE.SphereGeometry(0.05, 8, 6), new THREE.MeshStandardMaterial({ color: '#d8b13a', metalness: 0.8, roughness: 0.3 }), dx - 0.35, 1.05, dz - 0.16);
   box(1.8, 0.16, 0.9, trimM, dx, 0.08, dz - 0.45);
-  box(2.0, 0.1, 1.0, roofM(v0.roofColor), dx, 2.65, dz - 0.5);
+  // toldo del color sobre la puerta
+  const awn = box(2.6, 0.08, 1.3, colorM, dx, 2.7, dz - 0.6); awn.rotation.x = -0.25;
+  for (const sx_ of [-1.2, 1.2]) box(0.07, 2.6, 0.07, trimM, dx + sx_, 1.3, dz - 1.2);
   if (vs.some((v) => v.floors === 1 && v.f[0] <= f0 + 1.5) && spec.paved) {
     // portón de garage en el frente pavimentado
     const gv = vs.find((v) => v.f[0] <= f0 + 1.5)!;
@@ -604,9 +608,22 @@ export function buildHome(id: string, sx: number, sz: number, fx: number, fz: nu
   const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.1), new THREE.MeshStandardMaterial({ color, side: THREE.DoubleSide, roughness: 0.8 }));
   flag.position.set(poleX + 0.9, 6.4, poleZ); g.add(flag);
   // ícono flotante sobre la casa
-  const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: homeIconTexture(color), depthWrite: false }));
+  const iconMat = new THREE.SpriteMaterial({ map: homeIconTexture(color), depthWrite: false });
+  const icon = new THREE.Sprite(iconMat);
+  icon.renderOrder = 20;
   const iconY = top + 4;
-  icon.position.set((X(v0.s[0]) + X(v0.s[1])) / 2, iconY, (v0.f[0] + v0.f[1]) / 2); icon.scale.setScalar(4); g.add(icon);
+  const hx = (X(s0) + X(s1)) / 2, hz = (f0 + f1) / 2;
+  icon.position.set(hx, iconY, hz); icon.scale.setScalar(4); g.add(icon);
+  // haz de luz suave del color (se ve desde el vuelo; a pie no aparece)
+  const beamH = 60;
+  // (MeshBasicMaterial con alphaMap: respeta el logarithmicDepthBuffer, a diferencia de un ShaderMaterial propio)
+  const grad = document.createElement('canvas'); grad.width = 4; grad.height = 128;
+  const gg = grad.getContext('2d')!; const lg = gg.createLinearGradient(0, 0, 0, 128);
+  lg.addColorStop(1, '#ffffff'); lg.addColorStop(0.92, '#d0d0d0'); lg.addColorStop(0.5, '#a0a0a0'); lg.addColorStop(0, '#202020'); // uv.y=1 arriba
+  gg.fillStyle = lg; gg.fillRect(0, 0, 4, 128);
+  const beamMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(0.92), alphaMap: new THREE.CanvasTexture(grad), transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, fog: false });
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(3, 4, beamH, 20, 1, true), beamMat);
+  beam.position.set(hx, top + beamH / 2 - 1, hz); beam.renderOrder = 19; beam.visible = false; g.add(beam);
   // foto opcional de la fachada: public/homes/<id>.jpg (si existe, cubre el frente del volumen principal)
   const W0 = v0.s[1] - v0.s[0], H0 = v0.floors * FH + 0.25;
   new THREE.TextureLoader().load(`${import.meta.env.BASE_URL}homes/${id}.jpg`, (t) => {
@@ -614,8 +631,9 @@ export function buildHome(id: string, sx: number, sz: number, fx: number, fz: nu
     const ph = new THREE.Mesh(new THREE.PlaneGeometry(W0, H0), new THREE.MeshStandardMaterial({ map: t, roughness: 0.8 }));
     ph.position.set((X(v0.s[0]) + X(v0.s[1])) / 2, H0 / 2, v0.f[0] - 0.2); ph.rotation.y = Math.PI; g.add(ph);
   }, undefined, () => { /* sin foto: queda la fachada procedural */ });
-  mergeStatic(g, new Set([flag]));
+  mergeStatic(g, new Set([flag, beam]));
   g.updateMatrixWorld(true);
+  const beamWorld = new THREE.Vector3();
   const toW = (x: number, z: number) => { const p = new THREE.Vector3(x, 0, z).applyMatrix4(g.matrixWorld); return [p.x, p.z]; };
   const mainR = rings[0];
   const ring = [...toW(mainR[0], mainR[1]), ...toW(mainR[2], mainR[3]), ...toW(mainR[4], mainR[5]), ...toW(mainR[6], mainR[7])];
@@ -623,6 +641,22 @@ export function buildHome(id: string, sx: number, sz: number, fx: number, fz: nu
   const c = toW((X(s0) + X(s1)) / 2, (f0 + f1) / 2);
   return {
     group: g, ring, extra, top: y0 + top, center: { x: c[0], z: c[1] },
-    update(t: number) { icon.position.y = iconY + Math.sin(t * 2) * 0.4; flag.rotation.y = Math.sin(t * 3) * 0.25; },
+    /** camH = altura de la cámara sobre SU suelo (a pie ~1.6 m). */
+    update(t: number, cam?: THREE.Vector3, camH = 0) {
+      flag.rotation.y = Math.sin(t * 3) * 0.25;
+      let s = 4, up = 0;
+      if (cam) {
+        const wp = beamWorld.set(c[0], y0 + iconY, c[1]);
+        const d = cam.distanceTo(wp);
+        // volando: tamaño angular mínimo (~5°) para encontrarla desde el águila; a pie, chico y normal
+        const k = Math.min(1, Math.max(0, (camH - 10) / 25));
+        s = 4 + Math.max(0, d * 0.09 - 4) * k;
+        up = (s - 4) * 0.5;
+        beamMat.opacity = 0.85 * k; beam.visible = k > 0.01;
+        iconMat.depthTest = k < 0.3; // volando: siempre visible por encima de techos y árboles
+      }
+      icon.scale.setScalar(s);
+      icon.position.y = iconY + up + Math.sin(t * 2) * 0.4;
+    },
   };
 }

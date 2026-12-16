@@ -218,7 +218,7 @@ for (const a of areas) {
     }
   }
   if (t.natural === 'wood' || t.landuse === 'forest') treeAreas.push({ rings, density: 1 / 45, conifer: 0.15 });
-  else if (['park', 'garden', 'common', 'nature_reserve', 'dog_park'].includes(t.leisure) || ['village_green', 'cemetery', 'churchyard'].includes(t.landuse)) treeAreas.push({ rings, density: 1 / 160, conifer: 0.08 });
+  else if (['park', 'garden', 'common', 'nature_reserve', 'dog_park'].includes(t.leisure) || ['village_green', 'cemetery', 'churchyard'].includes(t.landuse)) treeAreas.push({ rings, density: 1 / 160, conifer: 0.08, solid: true });
   else if (t.landuse === 'grass' || t.landuse === 'recreation_ground' || t.leisure === 'golf_course') treeAreas.push({ rings, density: 1 / 700, conifer: 0.05 });
   else if (t.natural === 'scrub' || t.natural === 'wetland') treeAreas.push({ rings, density: 1 / 120, conifer: 0 });
 }
@@ -498,15 +498,16 @@ function tryTree(x, z, opts = {}) {
   let sp = rnd() < 0.035 ? 2 : rnd() < 0.3 ? 1 : 0;
   if (opts.conifer && rnd() < opts.conifer) sp = 3;
   if (rnd() < 0.012) sp = 4;
-  trees.push([x, z, h, sp]);
+  // +8: tronco sólido en el juego (árboles de vereda, mapeados y de plazas/parques; no bosques ni fondos de lote)
+  trees.push([x, z, h, sp | (opts.solid ? 8 : 0)]);
   fillDisk(x, z, Math.max(2, h * 0.22), TREE);
   return true;
 }
 // a) árboles mapeados
-for (const n of nodes.values()) if (n.tags && n.tags.natural === 'tree') tryTree(n.p[0], n.p[1], { onRoad: true });
+for (const n of nodes.values()) if (n.tags && n.tags.natural === 'tree') tryTree(n.p[0], n.p[1], { onRoad: true, solid: true });
 for (const w of ways.values()) if (w.tags.natural === 'tree_row') {
   const pts = wayPts(w);
-  for (let i = 0; i + 1 < pts.length; i++) { const [a, b] = [pts[i], pts[i + 1]]; const L = Math.hypot(b[0] - a[0], b[1] - a[1]); for (let s = 0; s < L; s += 7) tryTree(a[0] + ((b[0] - a[0]) * s) / L, a[1] + ((b[1] - a[1]) * s) / L, { onRoad: true }); }
+  for (let i = 0; i + 1 < pts.length; i++) { const [a, b] = [pts[i], pts[i + 1]]; const L = Math.hypot(b[0] - a[0], b[1] - a[1]); for (let s = 0; s < L; s += 7) tryTree(a[0] + ((b[0] - a[0]) * s) / L, a[1] + ((b[1] - a[1]) * s) / L, { onRoad: true, solid: true }); }
 }
 // b) arbolado de vereda (San Isidro es muy arbolado)
 for (const r of roadsOut) {
@@ -517,7 +518,7 @@ for (const r of roadsOut) {
     for (let s = rr(2, 6); s < L - 2; s += rr(7, 11)) {
       if (rnd() > 0.55) continue;
       const off = r.w / 2 + rr(1.6, 2.3);
-      tryTree(a[0] + ux * s + nx * off, a[1] + uz * s + nz * off, { onRoad: true, h: rr(6, 11) });
+      tryTree(a[0] + ux * s + nx * off, a[1] + uz * s + nz * off, { onRoad: true, h: rr(6, 11), solid: true });
     }
   }
 }
@@ -531,7 +532,7 @@ for (const ta of treeAreas) {
   for (let k = 0; k < n; k++) {
     const x = rr(x0, x1), z = rr(z0, z1);
     let inside = false; for (const r of ta.rings) if (pointInRing(x, z, r)) inside = !inside;
-    if (inside) tryTree(x, z, { conifer: ta.conifer });
+    if (inside) tryTree(x, z, { conifer: ta.conifer, solid: ta.solid });
   }
 }
 // e) relleno general disperso (jardines grandes, baldíos)

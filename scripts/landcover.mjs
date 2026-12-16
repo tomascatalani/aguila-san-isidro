@@ -177,7 +177,7 @@ export function bakeLandcover(o) {
 
   // 5) copas de árboles (vistas desde arriba); no sobre agua ni calzada ancha
   for (const t of trees) {
-    const [x, z, h, sp] = t;
+    const [x, z, h] = t, sp = t[3] & 7;
     const rad = sp === 3 ? h * 0.2 : sp === 4 ? 2.2 : Math.max(1.6, h * 0.3);
     const c = sp === 2 ? C.JACARANDA : (sp === 1 || sp === 3) ? C.CANOPY_DARK : C.CANOPY;
     fillDisk(x, z, rad, c, Math.floor(hash2(Math.round(x * 3), Math.round(z * 3)) * 4), (q) => notWater(q) && q !== C.POOL && q !== C.ASPHALT_MAJOR);
