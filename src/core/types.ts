@@ -62,6 +62,8 @@ export interface HumanoidRig {
   /** Raíz: pies en y=0, mirando hacia -Z. Para orientar según heading del proyecto: root.rotation.y = -heading */
   root: THREE.Object3D;
   setAnim(anim: HumanoidAnim): void;
+  /** Velocidad real de desplazamiento en m/s, para sincronizar el paso de walk/run y que los pies no patinen. */
+  setSpeed?(metersPerSecond: number): void;
   update(dt: number): void;
 }
 
