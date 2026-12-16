@@ -39,6 +39,8 @@ export class SatelliteTerrain {
   private baseColor = new THREE.Color('#86a45c');
   /** A baja altura, las teselas cercanas se pintan de pasto liso (el satélite de cerca son manchas). */
   plainRadius = 0;
+  /** Radio alrededor del foco donde otra malla (la maqueta) tapa el suelo: teselas completamente adentro se ocultan. */
+  hideRadius = 0;
   private rootZ = 12;
   enabled = true;
 
@@ -177,6 +179,10 @@ export class SatelliteTerrain {
     // texturas: la propia o la del ancestro más cercano cargado (con UV recortado)
     for (const node of this.nodes.values()) {
       const d = this.leafDist.get(node.key) ?? 1e6;
+      // a pie, la maqueta cubre el círculo cercano: las teselas completamente adentro no se dibujan ni se piden
+      const diag = (33037000 / 2 ** node.z) * 1.42;
+      node.mesh.visible = !(this.hideRadius > 0 && d + diag < this.hideRadius);
+      if (!node.mesh.visible) continue;
       if (this.plainRadius > 0 && node.z >= 17 && d < this.plainRadius) { this.fallbackOrBase(node, true, true); continue; }
       const own = this.requestTex(node.z, node.x, node.y, node.z < 15 ? -1 : d);
       if (own.tex) { this.setTex(node, node.key, own.tex, 0, 0, 1); continue; }
@@ -233,4 +239,18 @@ export class SatelliteTerrain {
 
   /** Cantidad de teselas visibles y texturas cargadas (para depurar). */
   stats() { let loaded = 0; for (const e of this.texCache.values()) if (e.tex) loaded++; return { tiles: this.nodes.size, textures: loaded, inflight: this.inflight, queued: this.queue.length }; }
+}
+
+/** ¿Hay satélite? Pide UNA tesela ESRI (la de Plaza Mitre a z17) con tiempo límite. Falla con CSP, sin red o por demora. */
+export async function probeSatellite(lat: number, lon: number, timeoutMs = 4000): Promise<boolean> {
+  const z = 17, x = Math.floor(lonToTileX(lon, z)), y = Math.floor(latToTileY(lat, z));
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timer = 0;
+  const timeout = new Promise<boolean>((res) => { timer = window.setTimeout(() => { ac?.abort(); res(false); }, timeoutMs); });
+  const req = fetch(`${ESRI}/${z}/${y}/${x}`, { mode: 'cors', credentials: 'omit', signal: ac?.signal })
+    .then(async (r) => { if (!r.ok) return false; const b = await r.blob(); return b.size > 100; })
+    .catch(() => false);
+  const ok = await Promise.race([req, timeout]);
+  clearTimeout(timer);
+  return ok;
 }

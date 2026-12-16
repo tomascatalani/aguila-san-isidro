@@ -17,4 +17,5 @@
 - **Teselas fotorrealistas (opcional)**: Google Photorealistic 3D Tiles vía Cesium ion (asset 2275207), solo si hay `VITE_CESIUM_ION_TOKEN`. Atribuciones de Google y de los proveedores se muestran en pantalla mientras están visibles.
 - **Decodificador Draco** (`public/data/draco/`): Google, licencia Apache 2.0 (copiado de `three/examples/jsm/libs/draco`).
 - **Software**: three.js (MIT), 3d-tiles-renderer (Apache 2.0).
+- **Suelo "maqueta" sin red** (`public/data/ground/*.png`): pintado por `scripts/landcover.mjs` solo con datos OSM y la elevación horneada (sin imágenes de terceros). Se usa si el satélite no responde en 4 s, con `VITE_OFFLINE=1` o `?sat=0`; en ese modo no se hace ningún pedido externo y la atribución en pantalla es solo "© OpenStreetMap contributors" (la elevación horneada de AWS Terrain Tiles se acredita acá).
 - Texturas de fachadas, techos, calles, agua y follaje: procedurales (canvas), sin assets externos.

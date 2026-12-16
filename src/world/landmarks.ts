@@ -1,5 +1,6 @@
 // Hitos con modelo propio: Catedral de San Isidro (neogótica, aguja de ~68 m) y veleros en el puerto.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { rosetteTexture } from './textures';
 
 export interface CathedralResult { group: THREE.Group; solids: { ring: number[]; top: number }[]; front: { x: number; z: number }; }
@@ -120,6 +121,7 @@ export function buildCathedral(ring: number[] | null, fallback: { x: number; z: 
     { ring: rect(fx - towerW / 2, fx + towerW / 2, -towerW / 2, towerW / 2), top: y0 + towerH + 8 },
   ];
   const fr = toWorld(fx + towerW / 2 + 14, 0);
+  mergeStatic(g);
   return { group: g, solids, front: { x: fr[0], z: fr[1] } };
 }
 
@@ -217,7 +219,44 @@ export function buildPlazaFurniture(ring: number[], paths: { x: number; z: numbe
   const base = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.5, 3.6), stone); base.position.set(cx, y0 + 0.25, cz); g.add(base);
   const fig = new THREE.Mesh(new THREE.CapsuleGeometry(0.35, 1.2, 4, 8), bronze); fig.position.set(cx, y0 + 3.5, cz); fig.castShadow = true; g.add(fig);
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.25, 10, 8), bronze); head.position.set(cx, y0 + 4.45, cz); g.add(head);
+  mergeStatic(g);
   return g;
+}
+
+
+/** Une las mallas estáticas de un grupo por material (pocas draw calls). Las de `keep` quedan como están. */
+export function mergeStatic(group: THREE.Object3D, keep: Set<THREE.Object3D> = new Set()) {
+  group.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(group.matrixWorld).invert();
+  const buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const flags = new Map<THREE.Material, { cast: boolean; recv: boolean }>();
+  const remove: THREE.Mesh[] = [];
+  group.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || (m as unknown as THREE.InstancedMesh).isInstancedMesh || keep.has(m) || Array.isArray(m.material)) return;
+    let g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+    for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
+    if (!g.attributes.normal) g.computeVertexNormals();
+    if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+    g = g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld));
+    const mat = m.material as THREE.Material;
+    if (!buckets.has(mat)) { buckets.set(mat, []); flags.set(mat, { cast: false, recv: false }); }
+    buckets.get(mat)!.push(g);
+    const f = flags.get(mat)!; f.cast ||= m.castShadow; f.recv ||= m.receiveShadow;
+    remove.push(m);
+  });
+  for (const m of remove) m.removeFromParent();
+  // grupos vacíos que quedaron (p. ej. ventanas)
+  const empties: THREE.Object3D[] = [];
+  group.traverse((o) => { if (o !== group && o.type === 'Group' && o.children.length === 0) empties.push(o); });
+  for (const e of empties) e.removeFromParent();
+  for (const [mat, geos] of buckets) {
+    const merged = mergeGeometries(geos, false);
+    if (!merged) continue;
+    const mesh = new THREE.Mesh(merged, mat);
+    const f = flags.get(mat)!; mesh.castShadow = f.cast; mesh.receiveShadow = f.recv;
+    group.add(mesh);
+  }
 }
 
 export const HOME_COLORS: Record<string, string> = { 'casa-barbara': '#ff6fb1', 'casa-tom': '#3fa8f5', 'casa-giuli': '#ffcc1f' };
@@ -236,55 +275,93 @@ function homeIconTexture(color: string): THREE.CanvasTexture {
 }
 
 /**
- * Casa de un personaje: casita de dos aguas del color propio, puerta y ventanas, banderín y un ícono flotante.
+ * Casa de un personaje: casa de una planta (~9×8 m) del color propio, con la fachada (puerta, ventanas con postigos,
+ * alero) mirando a la calle, jardín al frente con cerco bajo detrás de la vereda, ventanas también a los costados.
  * (sx,sz) = punto en la vereda; (fx,fz) = dirección de la vereda hacia la casa.
  */
 export function buildHome(sx: number, sz: number, fx: number, fz: number, color: string, ground: (x: number, z: number) => number) {
   const g = new THREE.Group(); g.name = 'casa';
-  const W = 9, D = 10, H = 3.6;
-  const setback = 5;
+  const W = 9, D = 8, H = 3.1;
+  const fenceOff = 1.5;          // del punto de vereda a la línea municipal (cerco): la vereda queda libre
+  const setback = 4.5;           // del punto de vereda a la fachada (jardín al frente)
   const cx = sx + fx * (setback + D / 2), cz = sz + fz * (setback + D / 2);
-  const y0 = ground(cx, cz);
+  const y0 = Math.max(ground(cx, cz), ground(sx + fx * setback, sz + fz * setback));
   g.position.set(cx, y0, cz);
   g.rotation.y = Math.atan2(fx, fz) + Math.PI; // +Z local = frente (mira a la calle)
   const wall = new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
+  const base = new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.62), roughness: 0.9 });
   const white = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.6 });
-  const roofM = new THREE.MeshStandardMaterial({ color: '#c4452f', roughness: 0.7 });
-  const glass = new THREE.MeshStandardMaterial({ color: '#7fb4d8', roughness: 0.15, metalness: 0.2 });
-  const add = (geo: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z: number) => { const me = new THREE.Mesh(geo, m); me.position.set(x, y, z); me.castShadow = true; me.receiveShadow = true; g.add(me); return me; };
+  const roofM = new THREE.MeshStandardMaterial({ color: '#b8432c', roughness: 0.7 });
+  const glass = new THREE.MeshStandardMaterial({ color: '#86b9dc', roughness: 0.1, metalness: 0.3, envMapIntensity: 1.2 });
+  const wood = new THREE.MeshStandardMaterial({ color: '#6e4426', roughness: 0.7 });
+  const shutter = new THREE.MeshStandardMaterial({ color: '#2f6e4f', roughness: 0.7 });
+  const add = (geo: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z: number, ry = 0) => {
+    const me = new THREE.Mesh(geo, m); me.position.set(x, y, z); me.rotation.y = ry; me.castShadow = true; me.receiveShadow = true; g.add(me); return me;
+  };
+  // cuerpo (baja 1 m por si el terreno no es plano) + zócalo más oscuro
   add(new THREE.BoxGeometry(W, H + 1, D), wall, 0, (H + 1) / 2 - 1, 0);
-  // techo a dos aguas (cumbrera paralela al frente)
-  const shape = new THREE.Shape([new THREE.Vector2(-D / 2 - 0.6, 0), new THREE.Vector2(D / 2 + 0.6, 0), new THREE.Vector2(0, 2.8)]);
-  const roof = new THREE.ExtrudeGeometry(shape, { depth: W + 1.0, bevelEnabled: false });
-  roof.rotateY(Math.PI / 2); roof.translate(-(W + 1.0) / 2, 0, 0);
+  add(new THREE.BoxGeometry(W + 0.06, 1.5, D + 0.06), base, 0, -0.25, 0);
+  // techo a dos aguas (cumbrera paralela al frente) con alero
+  const shape = new THREE.Shape([new THREE.Vector2(-D / 2 - 0.7, -0.15), new THREE.Vector2(D / 2 + 0.7, -0.15), new THREE.Vector2(0, 2.4)]);
+  const roof = new THREE.ExtrudeGeometry(shape, { depth: W + 0.8, bevelEnabled: false });
+  roof.rotateY(Math.PI / 2); roof.translate(-(W + 0.8) / 2, 0, 0);
   add(roof, roofM, 0, H, 0);
-  // hastiales del color de la pared
-  const gable = new THREE.ShapeGeometry(new THREE.Shape([new THREE.Vector2(-D / 2, 0), new THREE.Vector2(D / 2, 0), new THREE.Vector2(0, 2.5)]));
-  for (const s of [-1, 1]) { const m = add(gable, wall, s * (W / 2 + 0.01), H, 0); m.rotation.y = s * Math.PI / 2; }
-  // frente: puerta, ventanas con marcos, escalón
-  add(new THREE.BoxGeometry(1.2, 2.2, 0.15), white, 0, 1.1, D / 2 + 0.05);
-  add(new THREE.BoxGeometry(1.0, 2.0, 0.1), new THREE.MeshStandardMaterial({ color: '#7a4a2a', roughness: 0.7 }), 0, 1.0, D / 2 + 0.12);
-  add(new THREE.BoxGeometry(2.0, 0.2, 1.0), white, 0, 0.1, D / 2 + 0.5);
-  for (const s of [-1, 1]) {
-    add(new THREE.BoxGeometry(1.7, 1.4, 0.12), white, s * 2.7, 1.9, D / 2 + 0.04);
-    add(new THREE.BoxGeometry(1.4, 1.1, 0.12), glass, s * 2.7, 1.9, D / 2 + 0.08);
+  const gable = new THREE.ShapeGeometry(new THREE.Shape([new THREE.Vector2(-D / 2, 0), new THREE.Vector2(D / 2, 0), new THREE.Vector2(0, 2.1)]));
+  for (const s of [-1, 1]) add(gable, wall, s * (W / 2 + 0.01), H, 0, s * Math.PI / 2);
+  // ventana con marco, postigos y alféizar, sobre una pared (n = normal local en XZ)
+  const winGeo = { frame: new THREE.BoxGeometry(1.5, 1.35, 0.1), glass: new THREE.BoxGeometry(1.2, 1.1, 0.1), bar: new THREE.BoxGeometry(0.06, 1.1, 0.12),
+    shut: new THREE.BoxGeometry(0.62, 1.35, 0.06), sill: new THREE.BoxGeometry(1.7, 0.08, 0.25) };
+  const windowAt = (x: number, z: number, ry: number) => {
+    const w = new THREE.Group(); w.position.set(x, 0, z); w.rotation.y = ry; g.add(w);
+    const put = (geo: THREE.BufferGeometry, m: THREE.Material, px: number, py: number, pz: number) => { const me = new THREE.Mesh(geo, m); me.position.set(px, py, pz); w.add(me); };
+    put(winGeo.frame, white, 0, 1.75, 0.03); put(winGeo.glass, glass, 0, 1.75, 0.07); put(winGeo.bar, white, 0, 1.75, 0.1);
+    put(winGeo.shut, shutter, -1.1, 1.75, 0.06); put(winGeo.shut, shutter, 1.1, 1.75, 0.06);
+    put(winGeo.sill, white, 0, 1.03, 0.12);
+  };
+  // frente: puerta de madera con marco, escalón y alero sobre la puerta; dos ventanas
+  const F = D / 2;
+  add(new THREE.BoxGeometry(1.5, 2.45, 0.12), white, -0.9, 1.2, F + 0.03);
+  add(new THREE.BoxGeometry(1.1, 2.2, 0.1), wood, -0.9, 1.1, F + 0.08);
+  add(new THREE.SphereGeometry(0.06, 8, 6), new THREE.MeshStandardMaterial({ color: '#d8b13a', metalness: 0.8, roughness: 0.3 }), -0.5, 1.05, F + 0.16);
+  add(new THREE.BoxGeometry(2.2, 0.18, 1.1), white, -0.9, 0.09, F + 0.55);
+  add(new THREE.BoxGeometry(2.4, 0.12, 1.3), roofM, -0.9, 2.75, F + 0.65);
+  windowAt(-3.2, F, 0); windowAt(2.6, F, 0);
+  // costados y fondo también con ventanas
+  windowAt(W / 2, -1.6, Math.PI / 2); windowAt(W / 2, 1.8, Math.PI / 2);
+  windowAt(-W / 2, -1.6, -Math.PI / 2); windowAt(-W / 2, 1.8, -Math.PI / 2);
+  windowAt(-2.2, -F, Math.PI); windowAt(2.2, -F, Math.PI);
+  // jardín al frente: cerco bajo en la línea municipal con portón abierto, caminito y canteros con flores
+  const fenceZ = F + setback - fenceOff;
+  const fenceM = white;
+  const seg = (x0: number, x1: number) => add(new THREE.BoxGeometry(x1 - x0, 0.8, 0.12), fenceM, (x0 + x1) / 2, 0.4, fz);
+  seg(-W / 2 - 0.5, -1.6); seg(-0.2, W / 2 + 0.5);
+  for (const s of [-1, 1]) add(new THREE.BoxGeometry(0.12, 0.8, setback - fenceOff), fenceM, s * (W / 2 + 0.5), 0.4, F + (setback - fenceOff) / 2);
+  add(new THREE.BoxGeometry(1.2, 0.06, setback - fenceOff), new THREE.MeshStandardMaterial({ color: '#d8cdb8', roughness: 0.9 }), -0.9, 0.03, F + (setback - fenceOff) / 2);
+  const lawn = new THREE.MeshStandardMaterial({ color: '#6f9e45', roughness: 1 });
+  add(new THREE.BoxGeometry(W + 1, 0.04, setback - fenceOff), lawn, 0, 0.01, F + (setback - fenceOff) / 2).castShadow = false;
+  const flowers = ['#ff5c8a', '#ffd23f', '#ffffff', '#b06cff'];
+  const fl = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.22, 0), new THREE.MeshStandardMaterial({ roughness: 0.8 }), 26);
+  const m4 = new THREE.Matrix4(), col = new THREE.Color();
+  for (let i = 0; i < 26; i++) {
+    const side = i < 13 ? -1 : 1, k = i % 13;
+    const x = side < 0 ? -W / 2 + 0.2 + k * 0.17 : 0.4 + k * 0.3, z = F + 0.6 + (k % 2) * 0.4;
+    m4.makeTranslation(x, 0.25 + (k % 3) * 0.05, z); fl.setMatrixAt(i, m4); fl.setColorAt(i, col.set(flowers[i % flowers.length]));
   }
-  // cerco bajo blanco y caminito
-  add(new THREE.BoxGeometry(W + 4, 0.7, 0.12), white, 0, 0.35, D / 2 + setback - 0.4).scale.set(1, 1, 1);
-  add(new THREE.BoxGeometry(1.2, 0.05, setback), new THREE.MeshStandardMaterial({ color: '#d8cdb8' }), 0, 0.05, D / 2 + setback / 2);
+  g.add(fl);
   // mástil con banderín del color
-  const pole = add(new THREE.CylinderGeometry(0.06, 0.06, 7, 6), white, W / 2 + 1.2, 3.5, D / 2 + 2);
+  const pole = add(new THREE.CylinderGeometry(0.06, 0.06, 7, 6), white, W / 2 - 0.3, 3.5, F + 1.4);
   void pole;
   const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.1), new THREE.MeshStandardMaterial({ color, side: THREE.DoubleSide, roughness: 0.8 }));
-  flag.position.set(W / 2 + 1.2 + 0.9, 6.4, D / 2 + 2); g.add(flag);
+  flag.position.set(W / 2 - 0.3 - 0.9, 6.4, F + 1.4); g.add(flag);
   // ícono flotante (sprite, siempre visible de frente)
   const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: homeIconTexture(color), depthWrite: false }));
-  icon.position.set(0, H + 6.5, 0); icon.scale.setScalar(4); g.add(icon);
+  icon.position.set(0, H + 6, 0); icon.scale.setScalar(4); g.add(icon);
+  mergeStatic(g, new Set([flag]));
   g.updateMatrixWorld(true);
   const corner = (a: number, b: number) => { const v = new THREE.Vector3(a, 0, b).applyMatrix4(g.matrixWorld); return [v.x, v.z]; };
   const ring = [...corner(-W / 2, -D / 2), ...corner(W / 2, -D / 2), ...corner(W / 2, D / 2), ...corner(-W / 2, D / 2)];
   return {
-    group: g, ring, top: y0 + H + 1.4, center: { x: cx, z: cz },
-    update(t: number) { icon.position.y = H + 6.5 + Math.sin(t * 2) * 0.4; flag.rotation.y = Math.sin(t * 3) * 0.25; },
+    group: g, ring, top: y0 + H + 1.2, center: { x: cx, z: cz },
+    update(t: number) { icon.position.y = H + 6 + Math.sin(t * 2) * 0.4; flag.rotation.y = Math.sin(t * 3) * 0.25; },
   };
 }

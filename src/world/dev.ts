@@ -41,6 +41,18 @@ function place(lmId: string, h: number, d: number, yawDeg: number, tx = 0, tz = 
   controls.update();
 }
 (window as unknown as Record<string, unknown>).__place = place;
+/** Mira la fachada de una casa de la familia desde la vereda de enfrente (back m hacia la calle, side m de costado). */
+function placeHome(id: string, back = 16, side = 5, h = 1.6) {
+  const m = (world as unknown as { debug: { meta: { landmarks: { id: string; fx?: number; fz?: number }[] } } }).debug.meta.landmarks.find((l) => l.id === id);
+  const lm = world.landmarks.find((l) => l.id === id);
+  if (!m || !lm) return;
+  const fx = m.fx ?? 0, fz = m.fz ?? 1;
+  const gy = world.groundHeight(lm.x, lm.z);
+  controls.target.set(lm.x + fx * 7, gy + 2.6, lm.z + fz * 7);
+  camera.position.set(lm.x - fx * back - fz * side, gy + h, lm.z - fz * back + fx * side);
+  controls.update();
+}
+(window as unknown as Record<string, unknown>).__placeHome = placeHome;
 
 await world.init(ctx);
 place(P.get('lm') || 'catedral', +(P.get('h') ?? 60), +(P.get('d') ?? 160), +(P.get('yaw') ?? 0), +(P.get('tx') ?? 0), +(P.get('tz') ?? 0));
@@ -63,7 +75,7 @@ renderer.setAnimationLoop(() => {
   renderer.render(scene, camera);
   frames++; acc += dt;
   if (acc > 0.5) { fps = frames / acc; frames = 0; acc = 0;
-    const st = (world as unknown as { debug: { terrain: { stats(): object } } }).debug?.terrain.stats();
+    const st = (world as unknown as { debug: { terrain: { stats(): object } | null } }).debug?.terrain?.stats();
     hud.textContent = `fps ${fps.toFixed(0)}  calls ${renderer.info.render.calls}  tris ${(renderer.info.render.triangles / 1e3).toFixed(0)}k\n` +
       `cam ${camera.position.x.toFixed(0)},${camera.position.y.toFixed(0)},${camera.position.z.toFixed(0)}  suelo ${world.groundHeight(focus.x, focus.z).toFixed(1)}  sup ${world.surfaceHeight(focus.x, focus.z).toFixed(1)}  bloq ${world.isBlocked(focus.x, focus.z)}\n` + JSON.stringify(st);
     (window as unknown as Record<string, unknown>).__fps = fps;

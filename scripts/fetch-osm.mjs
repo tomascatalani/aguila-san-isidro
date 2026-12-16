@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { downloadCells, httpGet } from './osm-download.mjs';
 import { decodePng } from './png.mjs';
+import { bakeLandcover } from './landcover.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -289,26 +290,12 @@ for (const r of roadsOut) {
 
 // ---------- 5. Agua del río (costa) en ráster de 10 m + elevación ----------
 const HSTEP = 10, HMARGIN = 1000;
-const HX0 = EXT.x0 - HMARGIN, HZ0 = EXT.z0 - HMARGIN;
-const HNX = Math.ceil((EXT.x1 - EXT.x0 + 2 * HMARGIN) / HSTEP) + 1, HNZ = Math.ceil((EXT.z1 - EXT.z0 + 2 * HMARGIN) / HSTEP) + 1;
+const HX0 = Math.floor((EXT.x0 - HMARGIN) / 100) * 100, HZ0 = Math.floor((EXT.z0 - HMARGIN) / 100) * 100; // alineada con los chunks de 500 m
+const HNX = 2 * Math.ceil((EXT.x1 + HMARGIN - HX0) / (2 * HSTEP)) + 1, HNZ = 2 * Math.ceil((EXT.z1 + HMARGIN - HZ0) / (2 * HSTEP)) + 1; // impar: se submuestrea a 20 m
 const waterMask = new Uint8Array(HNX * HNZ);
 const bigMask = new Uint8Array(HNX * HNZ);
 {
-  // Scanline por fila: la costa OSM deja el agua a la DERECHA del sentido del way.
-  const segs = [];
-  for (const pts of coastWays) for (let i = 0; i + 1 < pts.length; i++) segs.push([pts[i], pts[i + 1]]);
-  if (segs.length) for (let j = 0; j < HNZ; j++) {
-    const z = HZ0 + j * HSTEP + 0.01; const xs = [];
-    for (const [a, b] of segs) if ((a[1] > z) !== (b[1] > z)) xs.push({ x: a[0] + ((z - a[1]) * (b[0] - a[0])) / (b[1] - a[1]), water: b[1] < a[1] });
-    if (!xs.length) continue;
-    xs.sort((p, q) => p.x - q.x);
-    let k = 0; let state = !xs[0].water; // antes del primer cruce
-    for (let i = 0; i < HNX; i++) {
-      const x = HX0 + i * HSTEP;
-      while (k < xs.length && xs[k].x < x) { state = xs[k].water; k++; }
-      if (state) waterMask[j * HNX + i] = 1;
-    }
-  }
+  // (el río se detecta más abajo desde la elevación: en OSM el Río de la Plata no es 'coastline' sino un polígono de agua enorme)
   // dársenas, lagunas y brazos de agua mapeados como polígonos
   for (const r of bigWater) {
     let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
@@ -319,12 +306,6 @@ const bigMask = new Uint8Array(HNX * HNZ);
   }
   let wc = 0; for (const v of waterMask) wc += v; console.log(`Celdas de río: ${wc} de ${waterMask.length}`);
 }
-// también marcar el ráster de 1 m
-for (let iz = 0; iz < GH; iz += 1) for (let ix = 0; ix < GW; ix += 1) {
-  const hx = Math.round((EXT.x0 + ix - HX0) / HSTEP), hz = Math.round((EXT.z0 + iz - HZ0) / HSTEP);
-  if (waterMask[hz * HNX + hx]) grid[iz * GW + ix] |= WATER;
-}
-
 // Elevación: terrarium z15, muestreo bilineal, "apertura" morfológica (quita árboles/edificios del DSM) y suavizado.
 const WATER_Y = 0.5;
 const heights = new Float32Array(HNX * HNZ);
@@ -364,6 +345,32 @@ const heights = new Float32Array(HNX * HNZ);
   };
   let h = filt(filt(raw, 3, 'min'), 3, 'max'); // apertura ~30 m
   h = filt(filt(h, 2, 'mean'), 2, 'mean');
+  // Río: región baja (DEM ≈ nivel del agua) conectada con el borde de la grilla, por inundación.
+  {
+    const LOWT = WATER_Y + 0.8;
+    const q = []; const seen = new Uint8Array(h.length);
+    const push = (k) => { if (!seen[k] && h[k] < LOWT) { seen[k] = 1; q.push(k); } };
+    for (let i = 0; i < HNX; i++) { push(i); push((HNZ - 1) * HNX + i); }
+    for (let j = 0; j < HNZ; j++) { push(j * HNX); push(j * HNX + HNX - 1); }
+    while (q.length) {
+      const k = q.pop(); waterMask[k] = 1;
+      const i = k % HNX, j = (k / HNX) | 0;
+      if (i > 0) push(k - 1); if (i < HNX - 1) push(k + 1); if (j > 0) push(k - HNX); if (j < HNZ - 1) push(k + HNX);
+    }
+    // islotes de ruido (< 4000 m²) rodeados de agua: agua
+    const lab = new Int32Array(h.length).fill(-1);
+    for (let s0 = 0; s0 < h.length; s0++) {
+      if (waterMask[s0] || lab[s0] >= 0) continue;
+      const comp = [s0]; lab[s0] = s0; let touchesEdge = false;
+      for (let c = 0; c < comp.length && comp.length <= 40; c++) {
+        const k = comp[c]; const i = k % HNX, j = (k / HNX) | 0;
+        if (i === 0 || j === 0 || i === HNX - 1 || j === HNZ - 1) touchesEdge = true;
+        for (const n of [i > 0 ? k - 1 : -1, i < HNX - 1 ? k + 1 : -1, j > 0 ? k - HNX : -1, j < HNZ - 1 ? k + HNX : -1])
+          if (n >= 0 && !waterMask[n] && lab[n] < 0) { lab[n] = s0; comp.push(n); }
+      }
+      if (comp.length <= 40 && !touchesEdge) for (const k of comp) waterMask[k] = 1;
+    }
+  }
   // dársenas/lagunas en la zona baja (cerca del nivel del río) pasan a ser agua
   for (let k = 0; k < h.length; k++) if (bigMask[k] && h[k] < WATER_Y + 8) waterMask[k] = 1;
   for (let k = 0; k < h.length; k++) heights[k] = waterMask[k] ? WATER_Y - 3 : Math.max(WATER_Y + 0.7, h[k]);
@@ -371,11 +378,22 @@ const heights = new Float32Array(HNX * HNZ);
   const hs = filt(heights, 1, 'mean');
   for (let k = 0; k < h.length; k++) heights[k] = waterMask[k] ? Math.min(hs[k], WATER_Y - 0.5) : Math.max(hs[k], WATER_Y + 0.4);
 }
+// también marcar el ráster de 1 m
+for (let iz = 0; iz < GH; iz += 1) for (let ix = 0; ix < GW; ix += 1) {
+  const hx = Math.round((EXT.x0 + ix - HX0) / HSTEP), hz = Math.round((EXT.z0 + iz - HZ0) / HSTEP);
+  if (waterMask[hz * HNX + hx]) grid[iz * GW + ix] |= WATER;
+}
+
+// Grilla final de 20 m (una muestra de cada dos) con interpolación por TRIÁNGULOS (diagonal (i+1,j)-(i,j+1)):
+// exactamente la misma superficie que dibuja el runtime, así el suelo visible y el de juego coinciden.
+const HS2 = HSTEP * 2, HNX2 = (HNX + 1) / 2, HNZ2 = (HNZ + 1) / 2;
+const heights2 = new Float32Array(HNX2 * HNZ2);
+for (let j = 0; j < HNZ2; j++) for (let i = 0; i < HNX2; i++) heights2[j * HNX2 + i] = Math.round(heights[2 * j * HNX + 2 * i] * 10) / 10;
 const groundAt = (x, z) => {
-  const fx = Math.max(0, Math.min(HNX - 1.001, (x - HX0) / HSTEP)), fz = Math.max(0, Math.min(HNZ - 1.001, (z - HZ0) / HSTEP));
+  const fx = Math.max(0, Math.min(HNX2 - 1.001, (x - HX0) / HS2)), fz = Math.max(0, Math.min(HNZ2 - 1.001, (z - HZ0) / HS2));
   const i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;
-  const a = heights[j * HNX + i], b = heights[j * HNX + i + 1], c = heights[(j + 1) * HNX + i], d = heights[(j + 1) * HNX + i + 1];
-  return a * (1 - u) * (1 - v) + b * u * (1 - v) + c * (1 - u) * v + d * u * v;
+  const a = heights2[j * HNX2 + i], b = heights2[j * HNX2 + i + 1], c = heights2[(j + 1) * HNX2 + i], d = heights2[(j + 1) * HNX2 + i + 1];
+  return u + v <= 1 ? a + (b - a) * u + (c - a) * v : d + (c - d) * (1 - u) + (b - d) * (1 - v);
 };
 const slopeAt = (x, z) => Math.hypot(groundAt(x + 5, z) - groundAt(x - 5, z), groundAt(x, z + 5) - groundAt(x, z - 5)) / 10;
 
@@ -551,6 +569,16 @@ for (const home of HOMES) {
   homeMarks.push({ id: home.id, name: home.name, x: r1(spot[0]), z: r1(spot[1]), fx: Math.round(dir[0] * 1000) / 1000, fz: Math.round(dir[1] * 1000) / 1000 });
 }
 
+// Lote de cada casa de la familia: sin otras casas ni árboles encima (el runtime dibuja la casa propia ~9×8 m,
+// con la fachada a 4.5 m del punto de vereda y el centro a 8.5 m).
+{
+  const centers = homeMarks.map((h) => [h.x + h.fx * 8.5, h.z + h.fz * 8.5]);
+  const near = (x, z, r) => centers.some(([cx, cz]) => Math.hypot(x - cx, z - cz) < r);
+  const keepB = (b) => { const [cx, cz] = centroid(b.ring); return !near(cx, cz, 11); };
+  for (const list of [buildings, procHouses]) { const k = list.filter(keepB); list.length = 0; list.push(...k); }
+  const kt = trees.filter((t) => !near(t[0], t[1], 8)); trees.length = 0; trees.push(...kt);
+}
+
 // ---------- 8. Hitos ----------
 function findNamed(re, pred = () => true) {
   for (const a of areas) if (a.tags.name && re.test(a.tags.name) && pred(a.tags) && a.outer.length) { const c = centroid(a.outer[0]); return { x: c[0], z: c[1], ring: a.outer[0] }; }
@@ -572,6 +600,10 @@ const landmarks = [
 ];
 landmarks.push(...homeMarks);
 console.log('Hitos:', landmarks.map((l) => `${l.id}(${l.x},${l.z})`).join(' '));
+
+// ---------- 8b. Suelo maqueta (modo sin red externa) ----------
+const landcover = bakeLandcover({ EXT, OUT, areas, roadsOut, waterPolys, trees, groundAt, WATER_Y, cleanRing, ringArea, segDist, centroid,
+  buildings: buildings.concat(procHouses, cathedral ? [{ ring: cathedral.ring, kind: 'church', roof: 1 }] : []) });
 
 // ---------- 9. Escritura por chunks ----------
 const CHUNK = 500;
@@ -611,15 +643,16 @@ const npcRoads = roadsOut.filter((r) => WALK.has(r.kind) && !r.tunnel && r.pts.s
 const roadsStr = JSON.stringify(npcRoads); total += roadsStr.length;
 fs.writeFileSync(path.join(OUT, 'roads.json'), roadsStr);
 // Altura: Int16 en decímetros
-const hb = new Int16Array(HNX * HNZ); for (let k = 0; k < hb.length; k++) hb[k] = Math.round(heights[k] * 10);
+const hb = new Int16Array(HNX2 * HNZ2); for (let k = 0; k < hb.length; k++) hb[k] = Math.round(heights2[k] * 10);
 fs.writeFileSync(path.join(OUT, 'height.bin'), Buffer.from(hb.buffer)); total += hb.byteLength;
 const meta = {
   version: 1, generated: new Date().toISOString().slice(0, 10), origin: ORIGIN, bounds: BOUNDS, ext: EXT,
   chunkSize: CHUNK, chunks: chunkList.sort(), kinds: KINDS, waterY: WATER_Y,
-  height: { x0: HX0, z0: HZ0, step: HSTEP, nx: HNX, nz: HNZ, file: 'height.bin', scale: 0.1 },
+  height: { x0: HX0, z0: HZ0, step: HS2, nx: HNX2, nz: HNZ2, file: 'height.bin', scale: 0.1, interp: 'tri' },
+  ground: landcover.meta,
   landmarks,
   cathedral: cathedral ? { ring: flat(ccw(cathedral.ring)) } : null,
   plaza: (() => { const a = areas.find((q) => q.tags.name === 'Plaza Mitre' && q.outer.length); return a ? { ring: flat(ccw(cleanRing(a.outer[0]))) } : null; })(),
 };
 fs.writeFileSync(path.join(OUT, 'meta.json'), JSON.stringify(meta));
-console.log(`Listo: ${chunkList.length} chunks, ${(total / 1e6).toFixed(2)} MB en ${OUT}`);
+console.log(`Listo: ${chunkList.length} chunks, ${(total / 1e6).toFixed(2)} MB (+ suelo ${(landcover.bytes / 1e6).toFixed(2)} MB) en ${OUT}`);
