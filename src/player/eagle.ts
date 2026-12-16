@@ -16,6 +16,7 @@ const WINGSPAN_M = 2.8;
 const C_BROWN = new THREE.Color('#3b2414');
 const C_BROWN_DARK = new THREE.Color('#24160c');
 const C_WHITE = new THREE.Color('#f4f1ea');
+const C_TAIL = new THREE.Color('#d9d4c8');
 const C_YELLOW = new THREE.Color('#f2b41b');
 const C_EYE = new THREE.Color('#2a1a08');
 
@@ -73,8 +74,8 @@ async function loadStorkEagle(castShadow: boolean): Promise<EagleModel> {
       nx = x * 0.6; ny = Math.max(y, -3); nz = -19 + Math.max(-4, (z + 19) * 0.08);
       copyDeltas(i, tailAnchor);
     } else if (!isBlack && z < -20 && Math.abs(x) < 14) {
-      c = C_WHITE;
-      nx = x * 0.5; nz = Math.max(z, -26);
+      c = C_TAIL;
+      nx = x * 0.35; ny = Math.min(y, 4); nz = Math.max(z, -24);
       copyDeltas(i, tailAnchor);
     } else if (isBlack) {
       c = Math.abs(x) > 40 ? C_BROWN_DARK : C_BROWN;
@@ -101,12 +102,18 @@ async function loadStorkEagle(castShadow: boolean): Promise<EagleModel> {
     const eye = new THREE.SphereGeometry(1.3, 6, 5); eye.translate(sx * 5.4, 13, 29);
     parts.push({ g: eye, c: C_EYE, a: headAnchor });
   }
+  // cola en cuña, fina y con puntas de plumas (antes era una placa redondeada que se leía como una nube blanca)
   const fan = new THREE.Shape();
-  fan.moveTo(-6, -16); fan.lineTo(6, -16); fan.lineTo(16, -40); fan.lineTo(9, -46);
-  fan.lineTo(0, -48); fan.lineTo(-9, -46); fan.lineTo(-16, -40); fan.lineTo(-6, -16);
-  const tail = new THREE.ExtrudeGeometry(fan, { depth: 2.2, bevelEnabled: true, bevelThickness: 1.6, bevelSize: 1.4, bevelSegments: 2 });
-  tail.rotateX(Math.PI / 2); tail.translate(0, 4, 0);
-  parts.push({ g: tail, c: C_WHITE, a: tailAnchor });
+  fan.moveTo(-4.5, -17); fan.lineTo(4.5, -17); fan.lineTo(10.5, -36);
+  const tips = 5;
+  for (let k = 0; k <= tips * 2; k++) {
+    const u = k / (tips * 2), x = 10.5 - 21 * u;
+    fan.lineTo(x, k % 2 === 0 ? -36 - 2.5 * Math.sin(Math.PI * u) : -33.5 - 2 * Math.sin(Math.PI * u));
+  }
+  fan.lineTo(-4.5, -17);
+  const tail = new THREE.ExtrudeGeometry(fan, { depth: 0.9, bevelEnabled: false });
+  tail.rotateX(Math.PI / 2); tail.translate(0, 3.2, 0);
+  parts.push({ g: tail, c: C_TAIL, a: tailAnchor });
   for (const sx of [-1, 1]) {
     const foot = new THREE.BoxGeometry(2.6, 2.2, 6); foot.translate(sx * 3.2, -2, -20);
     parts.push({ g: foot, c: C_YELLOW, a: tailAnchor });
