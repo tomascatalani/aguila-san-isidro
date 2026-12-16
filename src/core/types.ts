@@ -1,0 +1,68 @@
+// CONTRATOS ENTRE MÓDULOS. Cada agente implementa su parte; nadie cambia estos tipos sin avisar al director.
+import type * as THREE from 'three';
+
+/** Estado de controles. Lo ESCRIBE src/ui (teclado, mouse, táctil). Lo LEE src/player. */
+export interface InputState {
+  /** Movimiento -1..1. y>0 = adelante. En vuelo: x = girar/alabear, y = picar(+)/subir(-) si no hay flapUp */
+  move: { x: number; y: number };
+  /** Delta de mirada acumulado este frame, en radianes. El player lo consume y lo pone en 0. */
+  look: { dx: number; dy: number };
+  jump: boolean;        // caminando: saltar. volando: aletear/subir
+  sprint: boolean;      // caminando: correr. volando: picada rápida
+  /** Pulso de un frame: pedir transformación niña <-> águila. El player lo consume y lo pone en false. */
+  transform: boolean;
+}
+
+export interface Landmark { id: string; name: string; x: number; z: number; }
+export interface RoadPath { points: { x: number; z: number }[]; kind: string; }
+
+/** Implementado por src/world */
+export interface WorldApi {
+  init(ctx: GameContext): Promise<void>;
+  /** focus = posición del jugador; para cargar/descargar zonas */
+  update(dt: number, focus: THREE.Vector3): void;
+  /** Altura del suelo (terreno, SIN techos) en metros */
+  groundHeight(x: number, z: number): number;
+  /** Altura de la superficie más alta (techos incluidos) para colisión/aterrizaje. Puede ser = groundHeight. */
+  surfaceHeight(x: number, z: number): number;
+  /** true si (x,z) está dentro de un edificio (para no atravesar paredes caminando) */
+  isBlocked(x: number, z: number): boolean;
+  roads: RoadPath[];
+  landmarks: Landmark[];
+}
+
+export type PlayerMode = 'walk' | 'fly' | 'transforming';
+
+/** Implementado por src/player */
+export interface PlayerApi {
+  init(ctx: GameContext): Promise<void>;
+  update(dt: number): void;
+  readonly position: THREE.Vector3;
+  readonly heading: number; // radianes, 0 = norte (-Z)
+  readonly mode: PlayerMode;
+  readonly speed: number; // m/s
+}
+
+/** Implementado por src/characters */
+export interface CharactersApi {
+  init(ctx: GameContext): Promise<void>;
+  update(dt: number): void;
+}
+
+/** Implementado por src/ui */
+export interface UiApi {
+  init(ctx: GameContext): Promise<void>;
+  update(dt: number): void;
+}
+
+export interface GameContext {
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  renderer: THREE.WebGLRenderer;
+  input: InputState;
+  world: WorldApi;
+  player: PlayerApi;
+  uiRoot: HTMLElement;
+  /** Calidad elegida (tablet vieja = 'low') */
+  quality: 'low' | 'high';
+}

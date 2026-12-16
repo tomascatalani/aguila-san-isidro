@@ -1,0 +1,6 @@
+node_modules
+dist
+.env
+.env.local
+# Fotos originales sin procesar: NUNCA se suben. Solo van las caras recortadas de public/faces.
+fotos-originales/
