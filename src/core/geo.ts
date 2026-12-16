@@ -3,7 +3,7 @@
 export const ORIGIN = { lat: -34.47165, lon: -58.51275 };
 
 // Límites jugables: localidad de San Isidro, desde el río hasta la Panamericana, aprox.
-export const BOUNDS = { south: -34.495, north: -34.455, west: -58.545, east: -58.495 };
+export const BOUNDS = { south: -34.499, north: -34.455, west: -58.545, east: -58.493 };
 
 const R = 6378137;
 const DEG = Math.PI / 180;

@@ -472,6 +472,60 @@ for (const ta of treeAreas) {
 }
 console.log(`Árboles: ${trees.length}`);
 
+// ---------- 7b. Casas de los personajes (direcciones resueltas SOLO con datos OSM locales) ----------
+const cfgSrc = fs.readFileSync(path.join(ROOT, 'src/core/config.ts'), 'utf8');
+const HOMES = [...cfgSrc.matchAll(/\{\s*id:\s*'([^']+)',\s*name:\s*'([^']+)',\s*street:\s*'([^']+)',\s*number:\s*(\d+)/g)].map((m) => ({ id: m[1], name: m[2], street: m[3], number: +m[4] }));
+const norm = (s) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/^(avenida|av\.|calle|combate)\s+/, '').trim();
+const homeMarks = [];
+for (const home of HOMES) {
+  const st = norm(home.street);
+  // puntos con dirección de esa calle (nodos y centroides de edificios/parcelas)
+  const pts = [];
+  for (const n of nodes.values()) if (n.tags && norm(n.tags['addr:street']) === st && /^\d+$/.test(n.tags['addr:housenumber'] || '')) pts.push({ n: +n.tags['addr:housenumber'], p: n.p });
+  for (const [, w] of ways) if (norm(w.tags['addr:street']) === st && /^\d+$/.test(w.tags['addr:housenumber'] || '')) { const wp = wayPts(w); if (wp.length) pts.push({ n: +w.tags['addr:housenumber'], p: centroid(wp) }); }
+  const street = roadsOut.filter((r) => norm(r.name) === st && !(r.kind === 'rail' || r.kind === 'light_rail'));
+  let est = null, how = '';
+  const exact = pts.find((q) => q.n === home.number);
+  const same = pts.filter((q) => q.n % 2 === home.number % 2);
+  if (exact) { est = exact.p; how = 'dirección exacta en OSM'; }
+  else {
+    const lo = same.filter((q) => q.n < home.number).sort((a, b) => b.n - a.n)[0];
+    const hi = same.filter((q) => q.n > home.number).sort((a, b) => a.n - b.n)[0];
+    if (lo && hi && hi.n - lo.n <= 220) {
+      const t = (home.number - lo.n) / (hi.n - lo.n);
+      est = [lo.p[0] + (hi.p[0] - lo.p[0]) * t, lo.p[1] + (hi.p[1] - lo.p[1]) * t]; how = `interpolado entre ${lo.n} y ${hi.n}`;
+    } else {
+      // extrapolar con los dos más cercanos (misma paridad), dirección a lo largo de la calle
+      const near = same.slice().sort((a, b) => Math.abs(a.n - home.number) - Math.abs(b.n - home.number)).slice(0, 6);
+      const a = near[0];
+      const b = near.find((q) => Math.abs(q.n - a.n) >= 50);
+      if (a && b) {
+        const t = (home.number - a.n) / (b.n - a.n);
+        est = [a.p[0] + (b.p[0] - a.p[0]) * t, a.p[1] + (b.p[1] - a.p[1]) * t]; how = `extrapolado desde ${a.n} y ${b.n}`;
+      }
+    }
+  }
+  if (!est) { console.warn(`Casa ${home.id}: no encontré ${home.street} ${home.number} en OSM`); continue; }
+  // proyectar a la calle y poner el punto en la vereda del lado de la casa
+  let best = null;
+  for (const r of street) for (let i = 0; i + 1 < r.pts.length; i++) {
+    const A = r.pts[i], B = r.pts[i + 1]; const dx = B[0] - A[0], dz = B[1] - A[1]; const l2 = dx * dx + dz * dz || 1;
+    const t = Math.max(0, Math.min(1, ((est[0] - A[0]) * dx + (est[1] - A[1]) * dz) / l2));
+    const q = [A[0] + dx * t, A[1] + dz * t]; const d = Math.hypot(est[0] - q[0], est[1] - q[1]);
+    if (!best || d < best.d) best = { d, q, w: r.w };
+  }
+  let spot = est;
+  if (best && best.d < 60) {
+    const nx = (est[0] - best.q[0]) / (best.d || 1), nz = (est[1] - best.q[1]) / (best.d || 1);
+    const off = best.w / 2 + 1.6;
+    spot = [best.q[0] + nx * off, best.q[1] + nz * off];
+    // la casa misma: si no hay edificio OSM ahí, la agregamos (procedural) detrás de la vereda
+    for (let k = 0; k < 6 && (gget(spot[0], spot[1]) & BLD); k++) spot = [spot[0] - nx * 0.7, spot[1] - nz * 0.7];
+  }
+  console.log(`Casa ${home.id}: ${home.street} ${home.number} -> (${r1(spot[0])}, ${r1(spot[1])}) ${how}; calle a ${best ? best.d.toFixed(1) : '?'} m`);
+  homeMarks.push({ id: home.id, name: home.name, x: r1(spot[0]), z: r1(spot[1]) });
+}
+
 // ---------- 8. Hitos ----------
 function findNamed(re, pred = () => true) {
   for (const a of areas) if (a.tags.name && re.test(a.tags.name) && pred(a.tags) && a.outer.length) { const c = centroid(a.outer[0]); return { x: c[0], z: c[1], ring: a.outer[0] }; }
@@ -491,6 +545,7 @@ const landmarks = [
   L('paseo-tranvias', 'Paseo de los Tranvías / Barranca', findNamed(/Paseo de los Tranv/) ?? findNamed(/^Mirador Los Tres Omb/), [-34.46733, -58.50651]),
   L('puerto', 'Puerto de San Isidro / Club Náutico', findNamed(/^Puerto de San Isidro$/) ?? findNamed(/Club Náutico San Isidro/), [-34.4620, -58.5085]),
 ];
+landmarks.push(...homeMarks);
 console.log('Hitos:', landmarks.map((l) => `${l.id}(${l.x},${l.z})`).join(' '));
 
 // ---------- 9. Escritura por chunks ----------

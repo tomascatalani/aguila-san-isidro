@@ -18,9 +18,11 @@ export async function downloadCells(bounds, cellDeg, cacheDir) {
   fs.mkdirSync(cacheDir, { recursive: true });
   const files = [];
   const queue = [];
-  for (let lat = bounds.south; lat < bounds.north - 1e-9; lat += cellDeg)
-    for (let lon = bounds.west; lon < bounds.east - 1e-9; lon += cellDeg)
-      queue.push([lon, lat, Math.min(lon + cellDeg, bounds.east), Math.min(lat + cellDeg, bounds.north)]);
+  // celdas alineadas a una grilla global (múltiplos de cellDeg): ampliar BOUNDS reutiliza la caché
+  const k0 = Math.floor(bounds.south / cellDeg + 1e-6), k1 = Math.ceil(bounds.north / cellDeg - 1e-6);
+  const j0 = Math.floor(bounds.west / cellDeg + 1e-6), j1 = Math.ceil(bounds.east / cellDeg - 1e-6);
+  for (let k = k0; k < k1; k++) for (let j = j0; j < j1; j++)
+    queue.push([j * cellDeg, k * cellDeg, (j + 1) * cellDeg, (k + 1) * cellDeg]);
   let i = 0;
   while (queue.length) {
     const b = queue.shift().map((v) => +v.toFixed(6));

@@ -95,6 +95,7 @@ export class GoogleTiles {
     // teselas gruesas (todavía sin refinar) dan alturas absurdas: esperamos a tener detalle
     const spread = diffs[Math.floor(diffs.length * 0.5)] - diffs[0];
     if (Math.abs(d) > 60 || spread > 12) { console.debug(`3D Tiles: alineación pendiente (d=${d.toFixed(1)}, dispersión=${spread.toFixed(1)}, n=${diffs.length})`); return false; }
+    if (this.aligned && Math.abs(d) < 0.3) return true;
     this.root.position.y -= d;
     this.root.updateMatrixWorld(true);
     this.cache.clear();

@@ -237,7 +237,7 @@ function blobCrown(detail: number, lobes: number): THREE.BufferGeometry {
     const pos = g.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-      const nz = 1 + 0.18 * Math.sin(x * 5.1 + y * 3.7) * Math.cos(z * 4.3 - y * 2.1);
+      const nz = 1 + 0.1 * Math.sin(x * 5.1 + y * 3.7) * Math.cos(z * 4.3 - y * 2.1);
       pos.setXYZ(i, x * s * nz + Math.cos(ang) * rad, y * s * 0.85 * nz + (k === 0 ? 0.5 : 0.42 + r() * 0.2), z * s * nz + Math.sin(ang) * rad);
     }
     parts.push(g.index ? g.toNonIndexed() : g);
@@ -273,7 +273,7 @@ function blobCrown(detail: number, lobes: number): THREE.BufferGeometry {
 function treeGeos() {
   if (!crownHi) {
     crownHi = blobCrown(1, 3);
-    crownLo = blobCrown(0, 3);
+    crownLo = blobCrown(0, 1);
     const cone = new THREE.ConeGeometry(0.5, 1, 7, 3); cone.translate(0, 0.5, 0);
     const cc = new Float32Array(cone.attributes.position.count * 3);
     for (let i = 0; i < cone.attributes.position.count; i++) { const a = 0.6 + 0.4 * cone.attributes.position.getY(i); cc.set([a, a, a], i * 3); }

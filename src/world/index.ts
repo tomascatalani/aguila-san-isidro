@@ -42,7 +42,11 @@ class World implements WorldApi {
   private waterY = 0;
   private osmRoot = new THREE.Group();
   private google: GoogleTiles | null = null;
+  /** true mientras se muestran las teselas de Google (y las alturas salen de ellas) */
   private googleActive = false;
+  private googleReady = false;
+  private tilesMode: 'google' | 'hybrid' | 'osm' = 'osm';
+  private alignT = 0;
   private googleT = 0;
   private roadMask: Uint8Array | null = null;
   private alignSamples: { x: number; z: number; ground: number }[] = [];
@@ -99,8 +103,10 @@ class World implements WorldApi {
     for (const ch of near) this.buildChunk(ch);
     this.buildRoadMask();
     // Modo fotorrealista (opcional): ?tiles=osm en la URL lo fuerza apagado
+    // Modo de teselas: 'hybrid' (default con token: Google al volar alto, satélite+OSM a pie), 'google', 'osm'.
     const force = new URLSearchParams(location.search).get('tiles');
-    if (CESIUM_ION_TOKEN && force !== 'osm') {
+    this.tilesMode = !CESIUM_ION_TOKEN || force === 'osm' ? 'osm' : force === 'google' ? 'google' : 'hybrid';
+    if (this.tilesMode !== 'osm') {
       try {
         this.google = new GoogleTiles(CESIUM_ION_TOKEN, ctx.camera, ctx.renderer, q, ctx.uiRoot, this.yOffset + 16);
         this.google.setVisible(false);
@@ -113,6 +119,7 @@ class World implements WorldApi {
       } catch (e) { console.warn('3D Tiles no disponibles, uso satélite + OSM', e); this.google = null; }
     }
     this.debug = { terrain: this.terrain, chunks: this.chunks, env: this.env, meta, google: this.google, mode: () => (this.googleActive ? 'google' : 'osm') };
+    (this.debug as WorldDebug & { tilesMode: string }).tilesMode = this.tilesMode;
   }
 
   /** Máscara (celdas de 2 m) de calles/veredas: ahí nunca hay bloqueo en modo Google. */
@@ -142,20 +149,29 @@ class World implements WorldApi {
     return this.roadMask[iz * W + ix] === 1;
   }
 
-  private updateGoogle(dt: number) {
+  private updateGoogle(dt: number, camH: number) {
     const g = this.google; if (!g) return;
     g.update(dt);
-    this.googleT += dt;
-    if (!g.aligned && g.loadedModels > 0 && Math.floor(this.googleT * 2) !== Math.floor((this.googleT - dt) * 2)) g.tryAlign(this.alignSamples);
-    if (g.aligned && !this.googleActive) {
-      this.googleActive = true;
-      g.setVisible(true); this.osmRoot.visible = false;
-      console.info('Mundo: modo Google Photorealistic 3D Tiles');
+    this.googleT += dt; this.alignT += dt;
+    // alineación vertical: primero cada 0.5 s hasta lograrla; después se refina cada 4 s mientras cargan teselas finas
+    if (g.loadedModels > 0 && this.alignT > (g.aligned ? 4 : 0.5) && this.googleT < 180) {
+      this.alignT = 0;
+      const plaza = this.landmarks.find((l) => l.id === 'plaza-mitre')!;
+      const cam = this.ctx.camera.position;
+      if (!g.aligned || Math.hypot(cam.x - plaza.x, cam.z - plaza.z) < 2500) g.tryAlign(this.alignSamples);
     }
-    // sin progreso: volvemos al modo satélite + OSM
-    if (!this.googleActive && (this.googleT > 25 || (g.errors > 5 && g.loadedModels === 0))) {
-      console.warn('3D Tiles: sin carga útil, vuelvo a satélite + OSM');
-      g.dispose(); this.google = null; this.debug.google = null;
+    if (g.aligned && !this.googleReady) { this.googleReady = true; console.info(`Mundo: Google Photorealistic 3D Tiles listas (modo ${this.tilesMode})`); }
+    // sin progreso: abandonamos y queda satélite + OSM
+    if (!this.googleReady && (this.googleT > 120 || (g.errors > 5 && g.loadedModels === 0))) {
+      console.warn('3D Tiles: sin carga útil, quedo en satélite + OSM');
+      g.dispose(); this.google = null; this.debug.google = null; this.tilesMode = 'osm';
+      return;
+    }
+    // híbrido: Google cuando la cámara vuela alto, OSM a pie (con histéresis)
+    const want = this.googleReady && (this.tilesMode === 'google' || camH > (this.googleActive ? 35 : 55));
+    if (want !== this.googleActive) {
+      this.googleActive = want;
+      g.setVisible(want); this.osmRoot.visible = !want;
     }
   }
 
@@ -198,7 +214,7 @@ class World implements WorldApi {
     this.water.position.y = this.waterY;
     this.water.receiveShadow = true;
     this.water.name = 'rio';
-    this.root.add(this.water);
+    this.osmRoot.add(this.water);
   }
 
   private addAttribution(ui: HTMLElement) {
@@ -237,8 +253,8 @@ class World implements WorldApi {
     this.time += dt;
     const cam = this.ctx.camera;
     const camH = cam.position.y - this.groundHeight(cam.position.x, cam.position.z);
-    this.updateGoogle(dt);
-    if (!this.googleActive) this.terrain.update(cam.position, camH);
+    this.updateGoogle(dt, camH);
+    if (!this.googleActive || this.tilesMode === 'hybrid') this.terrain.update(cam.position, camH);
     this.env.update(focus, cam);
     this.waterNormal.offset.set(this.time * 0.004, this.time * 0.0025);
 
@@ -252,7 +268,7 @@ class World implements WorldApi {
       if (c.data && !c.built) { this.buildChunk(c); if (performance.now() - t0 > 8) break; }
     }
     // LOD de árboles por distancia a la cámara
-    const hiDist = this.ctx.quality === 'high' ? 450 : 300, maxDist = this.ctx.quality === 'high' ? 4000 : 1800;
+    const hiDist = this.ctx.quality === 'high' ? 450 : 300, maxDist = this.ctx.quality === 'high' ? 3200 : 1600;
     for (const c of list) {
       if (!c.trees) continue;
       const d = Math.hypot(c.cx - cam.position.x, c.cz - cam.position.z);
