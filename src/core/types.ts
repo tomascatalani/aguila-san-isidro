@@ -55,7 +55,18 @@ export interface UiApi {
   update(dt: number): void;
 }
 
+/** Personaje humanoide animado (lo construye src/characters, lo usan player y NPCs) */
+export type HumanoidAnim = 'idle' | 'walk' | 'run' | 'jump' | 'fall' | 'wave';
+export interface HumanoidRig {
+  /** Raíz: pies en y=0, mirando hacia -Z */
+  root: THREE.Object3D;
+  setAnim(anim: HumanoidAnim): void;
+  update(dt: number): void;
+}
+
 export interface GameContext {
+  /** Lo setea main.ts con la implementación de src/characters. Si falta, usar un placeholder. */
+  buildHumanoid?: (characterId: string) => Promise<HumanoidRig>;
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   renderer: THREE.WebGLRenderer;
