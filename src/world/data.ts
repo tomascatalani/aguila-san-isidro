@@ -6,7 +6,7 @@ export interface Meta {
   chunks: string[];
   kinds: string[];
   waterY: number;
-  height: { x0: number; z0: number; step: number; nx: number; nz: number; file: string; scale: number };
+  height: { x0: number; z0: number; step: number; nx: number; nz: number; file: string; scale: number; interp?: string };
   landmarks: { id: string; name: string; x: number; z: number }[];
   cathedral: { ring: number[] } | null;
   plaza?: { ring: number[] } | null;
@@ -42,7 +42,10 @@ export class HeightField {
     const fz = Math.max(0, Math.min(m.nz - 1.001, (z - m.z0) / m.step));
     const i = fx | 0, j = fz | 0, u = fx - i, v = fz - j;
     const k = j * m.nx + i, h = this.h;
-    return ((h[k] * (1 - u) + h[k + 1] * u) * (1 - v) + (h[k + m.nx] * (1 - u) + h[k + m.nx + 1] * u) * v) * m.scale;
+    // triángulos con diagonal (i+1,j)-(i,j+1): la misma superficie que la malla del suelo
+    if (u + v <= 1) return (h[k] + (h[k + 1] - h[k]) * u + (h[k + m.nx] - h[k]) * v) * m.scale;
+    const d = h[k + m.nx + 1];
+    return (d + (h[k + m.nx] - d) * (1 - u) + (h[k + 1] - d) * (1 - v)) * m.scale;
   }
 }
 

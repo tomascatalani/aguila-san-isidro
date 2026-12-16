@@ -1,10 +1,13 @@
 // Mundo de San Isidro: suelo satelital con elevación, edificios OSM + relleno, calles, árboles, hitos, cielo.
 // Opcional: Google Photorealistic 3D Tiles al volar alto (modo 'hybrid'). Las alturas SIEMPRE salen de los datos horneados.
+// Sin red externa (CSP del artefacto, sin conexión, VITE_OFFLINE=1 o ?sat=0): suelo "maqueta" horneado, cero pedidos externos.
 import * as THREE from 'three';
 import type { GameContext, Landmark, RoadPath, WorldApi } from '../core/types';
 import { HeightField, SolidIndex, loadJson, makeSolid, pointInRing, DATA_URL, type ChunkData, type Meta } from './data';
-import { SatelliteTerrain } from './terrain';
-import { buildBuildings, buildGreens, buildRoads, buildSmallWater, buildTrees, crownSize, treeHash, treeTrunkH, type Materials, type TreeSet } from './chunkbuild';
+import { SatelliteTerrain, probeSatellite } from './terrain';
+import { MaquetaGround, type GroundMeta } from './maqueta';
+import { localToLatLon } from '../core/geo';
+import { buildBuildings, buildGreens, buildRoads, buildSmallWater, buildTrees, crownHiGeometry, crownSize, treeHash, treeTrunkH, type Materials, type TreeSet } from './chunkbuild';
 import { buildCathedral, buildBoats, buildPlazaFurniture, buildHome, HOME_COLORS } from './landmarks';
 import { createEnvironment, type Environment } from './env';
 import * as T from './textures';
@@ -18,7 +21,7 @@ interface ChunkState {
 }
 
 export interface WorldDebug {
-  terrain: SatelliteTerrain; chunks: Map<string, ChunkState>; env: Environment; meta: Meta; google: GoogleTiles | null;
+  terrain: SatelliteTerrain | null; maqueta: MaquetaGround; net(): string; chunks: Map<string, ChunkState>; env: Environment; meta: Meta; google: GoogleTiles | null;
   mode(): 'google' | 'osm'; tilesMode: string;
 }
 
@@ -34,7 +37,12 @@ class World implements WorldApi {
   private hf!: HeightField;
   private solids = new SolidIndex();
   private chunks = new Map<string, ChunkState>();
-  private terrain!: SatelliteTerrain;
+  private terrain: SatelliteTerrain | null = null;
+  private maqueta!: MaquetaGround;
+  /** 'probe': probando ESRI; 'online': satélite (+ Google si hay token); 'offline': solo datos locales */
+  private net: 'probe' | 'online' | 'offline' = 'probe';
+  private attribution: HTMLDivElement | null = null;
+  private aniso = 1;
   private env!: Environment;
   private mats!: Materials;
   private root = new THREE.Group();
@@ -50,6 +58,11 @@ class World implements WorldApi {
   private homes: { center: { x: number; z: number }; update(t: number): void }[] = [];
   // copas de árboles: grilla de 4 m con la altura del tope (para surfaceHeight)
   private crownTop = new Map<number, number>();
+  // copas detalladas: UNA malla instanciada con los árboles a menos de nearTreeR de la cámara (el resto, copa simple por chunk)
+  private nearCrowns!: THREE.InstancedMesh;
+  private nearTreeR = 150;
+  private nearAt = new THREE.Vector3(1e9, 0, 0);
+  private nearT = 0;
   // Google 3D Tiles
   private google: GoogleTiles | null = null;
   private tilesMode: 'google' | 'hybrid' | 'osm' = 'osm';
@@ -84,11 +97,16 @@ class World implements WorldApi {
     this.env = createEnvironment(ctx.scene, ctx.renderer, q);
     this.baseFog = (ctx.scene.fog as THREE.FogExp2).density;
     this.mats = this.makeMaterials();
-    const aniso = Math.min(ctx.renderer.capabilities.getMaxAnisotropy(), this.low ? 4 : 8);
-    this.terrain = new SatelliteTerrain((x, z) => this.groundHeight(x, z), {
-      maxZoom: this.low ? 18 : 19, radius: this.low ? 3000 : 6500, lodFactor: this.low ? 0.8 : 1.1, segments: this.low ? 16 : 32, maxTextures: this.low ? 160 : 400,
-    }, aniso);
-    this.osmRoot.add(this.terrain.group);
+    this.nearTreeR = this.low ? 110 : 240;
+    this.nearCrowns = new THREE.InstancedMesh(crownHiGeometry(), this.mats.crown, this.low ? 1200 : 4000);
+    this.nearCrowns.count = 0; this.nearCrowns.frustumCulled = false; this.nearCrowns.name = 'near-crowns';
+    this.nearCrowns.castShadow = ctx.renderer.shadowMap.enabled;
+    this.nearCrowns.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.nearCrowns.setColorAt(0, new THREE.Color());
+    this.osmRoot.add(this.nearCrowns);
+    this.aniso = Math.min(ctx.renderer.capabilities.getMaxAnisotropy(), this.low ? 4 : 8);
+    this.maqueta = new MaquetaGround(meta as Meta & { ground?: GroundMeta }, (x, z) => this.bakedGround(x, z), this.waterY, this.low, this.aniso);
+    this.osmRoot.add(this.maqueta.group);
     this.makeWater();
 
     // Catedral procedural
@@ -131,7 +149,28 @@ class World implements WorldApi {
     await Promise.all(near.map((ch) => this.loadChunk(ch)));
     for (const ch of near) this.buildChunk(ch);
 
-    // Teselas: ?tiles=osm|google|hybrid. Por defecto: 'hybrid' en PC con token, 'osm' en tablets/celulares.
+    this.debug = { terrain: null, maqueta: this.maqueta, net: () => this.net, chunks: this.chunks, env: this.env, meta, google: null, mode: () => (this.googleActive ? 'google' : 'osm'), tilesMode: this.tilesMode };
+
+    // Red externa: forzada apagada, o se prueba UNA tesela ESRI (4 s). Mientras tanto se juega con la maqueta.
+    const sat = new URLSearchParams(location.search).get('sat');
+    if (import.meta.env.VITE_OFFLINE === '1' || sat === '0') this.net = 'offline';
+    else {
+      const ll = localToLatLon(plaza.x, plaza.z);
+      void probeSatellite(ll.lat, ll.lon, 4000).then((ok) => { if (ok) this.goOnline(); else { this.net = 'offline'; console.info('world: sin satélite, suelo maqueta (sin red externa)'); } });
+    }
+  }
+
+  /** Hay satélite: suelo ESRI al volar, maqueta a pie, y Google 3D Tiles si hay token. */
+  private goOnline() {
+    const ctx = this.ctx, q = ctx.quality;
+    this.net = 'online';
+    this.terrain = new SatelliteTerrain((x, z) => this.groundHeight(x, z), {
+      maxZoom: this.low ? 18 : 19, radius: this.low ? 3000 : 6500, lodFactor: this.low ? 0.8 : 1.1, segments: this.low ? 16 : 32, maxTextures: this.low ? 160 : 400,
+    }, this.aniso);
+    this.osmRoot.add(this.terrain.group);
+    this.maqueta.setOverlay(true);
+    if (this.attribution) this.attribution.textContent = '© OpenStreetMap contributors, Esri, AWS Terrain';
+    // Teselas: ?tiles=osm|google|hybrid. Por defecto: 'hybrid' en PC con token, 'osm' en celulares.
     const force = new URLSearchParams(location.search).get('tiles');
     this.tilesMode = !CESIUM_ION_TOKEN || force === 'osm' ? 'osm'
       : force === 'google' ? 'google' : force === 'hybrid' ? 'hybrid' : this.low ? 'osm' : 'hybrid';
@@ -142,7 +181,7 @@ class World implements WorldApi {
         this.root.add(this.google.root);
       } catch (e) { console.warn('3D Tiles no disponibles, uso satélite + OSM', e); this.google = null; this.tilesMode = 'osm'; }
     }
-    this.debug = { terrain: this.terrain, chunks: this.chunks, env: this.env, meta, google: this.google, mode: () => (this.googleActive ? 'google' : 'osm'), tilesMode: this.tilesMode };
+    this.debug.terrain = this.terrain; this.debug.google = this.google; this.debug.tilesMode = this.tilesMode;
   }
 
   // ---------------- Google 3D Tiles ----------------
@@ -264,7 +303,8 @@ class World implements WorldApi {
   private addAttribution(ui: HTMLElement) {
     const d = document.createElement('div');
     d.className = 'world-attribution';
-    d.textContent = '© OpenStreetMap contributors, Esri, AWS Terrain';
+    d.textContent = '© OpenStreetMap contributors';
+    this.attribution = d;
     d.style.cssText = 'position:absolute;right:4px;bottom:3px;font:11px/1.2 system-ui,sans-serif;color:#fff;background:rgba(0,0,0,.35);padding:2px 6px;border-radius:4px;pointer-events:none;z-index:5;text-shadow:0 1px 1px #000';
     ui.appendChild(d);
   }
@@ -323,11 +363,19 @@ class World implements WorldApi {
     const cam = this.ctx.camera;
     const camH = cam.position.y - this.bakedGround(cam.position.x, cam.position.z);
     this.updateGoogle(dt, camH);
-    if (this.osmRoot.visible) this.terrain.update(cam.position, camH);
+    const foot = camH < 25;
+    if (this.terrain) {
+      // con satélite: ESRI en vuelo; a pie, la maqueta por encima en un radio cercano
+      if (this.osmRoot.visible) this.terrain.update(cam.position, camH);
+      const r = this.low ? 500 : 700;
+      this.terrain.plainRadius = foot ? r + 100 : 0;
+      this.terrain.hideRadius = foot ? r : 0;
+      this.maqueta.group.visible = foot;
+      if (foot) this.maqueta.update(cam.position, r);
+    } else this.maqueta.update(cam.position, 0);
     this.env.update(focus, cam);
     this.waterNormal.offset.set(this.time * 0.004, this.time * 0.0025);
     for (const h of this.homes) h.update(this.time);
-    this.terrain.plainRadius = camH < 25 ? (this.low ? 200 : 300) : 0;
 
     // carga progresiva: datos de los chunks más cercanos sin cargar
     const list = [...this.chunks.values()].sort((a, b) => Math.hypot(a.cx - focus.x, a.cz - focus.z) - Math.hypot(b.cx - focus.x, b.cz - focus.z));
@@ -353,10 +401,36 @@ class World implements WorldApi {
       if (c.greens) for (const m of c.greens) m.visible = greensOn && d < 600;
       if (!c.trees) continue;
       c.trees.group.visible = d < treeMax;
-      c.trees.hi[0].visible = d < hiDist;
       c.trees.hi[1].visible = d < hiDist * 1.2; // troncos
-      for (const m of c.trees.lo) m.visible = d >= hiDist;
     }
+    this.updateNearCrowns(cam.position);
+  }
+
+  /** Copa detallada para los árboles cercanos a la cámara (la copa simple del chunk queda adentro, tapada). */
+  private updateNearCrowns(cam: THREE.Vector3) {
+    this.nearT++;
+    if (cam.distanceToSquared(this.nearAt) < 36 && this.nearT % 20 !== 0) return;
+    this.nearAt.copy(cam);
+    const R = this.nearTreeR, R2 = R * R, S = this.meta.chunkSize;
+    const dst = this.nearCrowns.instanceMatrix.array as Float32Array, dcol = this.nearCrowns.instanceColor!.array as Float32Array;
+    const cap = dst.length / 16;
+    let n = 0;
+    for (const c of this.chunks.values()) {
+      if (!c.trees || !c.group?.visible) continue;
+      const dx = Math.max(c.cx - S / 2 - cam.x, 0, cam.x - c.cx - S / 2), dz = Math.max(c.cz - S / 2 - cam.z, 0, cam.z - c.cz - S / 2);
+      if (dx * dx + dz * dz > R2) continue;
+      const im = c.trees.hi[0]; const src = im.instanceMatrix.array as Float32Array, scol = im.instanceColor?.array as Float32Array | undefined;
+      for (let i = 0; i < im.count && n < cap; i++) {
+        const x = src[i * 16 + 12] - cam.x, y = src[i * 16 + 13] - cam.y, z = src[i * 16 + 14] - cam.z;
+        if (x * x + y * y + z * z > R2) continue;
+        dst.set(src.subarray(i * 16, i * 16 + 16), n * 16);
+        if (scol) dcol.set(scol.subarray(i * 3, i * 3 + 3), n * 3);
+        n++;
+      }
+    }
+    this.nearCrowns.count = n;
+    this.nearCrowns.instanceMatrix.needsUpdate = true;
+    this.nearCrowns.instanceColor!.needsUpdate = true;
   }
 
   /** Terreno horneado (sin techos), con y=0 en Plaza Mitre. */

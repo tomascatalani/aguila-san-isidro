@@ -376,6 +376,9 @@ export function crownSize(h: number, sp: number, trunkH: number, r2: number) {
 export function treeTrunkH(h: number, sp: number, x: number, z: number) { const r = hash(x, z); return sp === 3 ? h * 0.2 : sp === 4 ? h * 0.85 : h * (0.3 + r * 0.12); }
 export function treeHash(x: number, z: number) { return hash(z, x); }
 
+/** Geometría de copa detallada (para la malla global de árboles cercanos). */
+export function crownHiGeometry() { return treeGeos().crownHi; }
+
 export interface TreeSet { group: THREE.Group; hi: THREE.InstancedMesh[]; lo: THREE.InstancedMesh[]; }
 
 export function buildTrees(t: number[], ground: (x: number, z: number) => number, mats: Materials, keepEvery: number, shadows: boolean): TreeSet | null {
@@ -418,8 +421,8 @@ export function buildTrees(t: number[], ground: (x: number, z: number) => number
     if (im.instanceColor) im.instanceColor.needsUpdate = true;
     im.computeBoundingSphere();
     im.castShadow = shadows; im.receiveShadow = false;
-    if (im.count) group.add(im);
+    // 'hi' no se dibuja por chunk: es el depósito de matrices para la malla global de copas detalladas cercanas
+    if (im.count && im !== hi) group.add(im);
   }
-  lo.visible = false;
   return { group, hi: [hi, trunks], lo: [lo] };
 }
