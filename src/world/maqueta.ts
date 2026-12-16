@@ -8,7 +8,7 @@ const GROUND_TINT = '#b4b8aa';
 
 export interface GroundMeta { size: number; res: number; keys: string[]; lot: string; garden: string; overview: { file: string; x0: number; z0: number; x1: number; z1: number } }
 
-interface GChunk { key: string; x0: number; z0: number; mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; state: 0 | 1 | 2 | 3 } // 0 sin pedir, 1 cargando, 2 lista, 3 falló
+interface GChunk { key: string; x0: number; z0: number; mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; state: 0 | 1 | 2 | 3; fails?: number; retryAt?: number; gpuFree?: boolean } // 0 sin pedir, 1 cargando, 2 lista, 3 falló
 
 function hash(x: number, z: number) { let h = (Math.imul(x | 0, 374761393) + Math.imul(z | 0, 668265263)) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; }
 function vnoise(x: number, z: number) {
@@ -208,7 +208,11 @@ export class MaquetaGround {
       tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
       c.mat.map = tex; c.mat.color.set(GROUND_TINT); c.mat.needsUpdate = true;
       c.state = 2; this.inflight--; this.loaded++;
-    }, undefined, () => { c.state = 3; this.inflight--; this.failed++; });
+    }, undefined, () => {
+      // reintento con espera creciente (1, 2, 5, 15, 30 s): un 502 aislado no deja el suelo liso para siempre
+      c.state = 3; this.inflight--; this.failed++;
+      c.fails = (c.fails ?? 0) + 1; c.retryAt = performance.now() + [1, 2, 5, 15, 30][Math.min(c.fails - 1, 4)] * 1000;
+    });
   }
 
   /** near: solo dibujar hasta esa distancia (a pie con satélite); 0 = todo el alcance. */
@@ -220,6 +224,9 @@ export class MaquetaGround {
       const dx = Math.max(c.x0 - cam.x, 0, cam.x - (c.x0 + S)), dz = Math.max(c.z0 - cam.z, 0, cam.z - (c.z0 + S));
       const d = Math.hypot(dx, dz);
       c.mesh.visible = d < maxD;
+      // lejos: se liberan los buffers de la GPU (la geometría queda en memoria y se vuelve a subir sola si se dibuja)
+      if (d > maxD + 900) { if (!c.gpuFree) { c.mesh.geometry.dispose(); c.gpuFree = true; } } else c.gpuFree = false;
+      if (c.state === 3 && (c.retryAt ?? 0) < performance.now()) c.state = 0;
       if (c.state === 0 && d < maxD + 300) pend.push({ c, d });
       else if (c.state === 2 && d > maxD + 900 && c.mat.map) {
         // lejos: se libera la textura (se vuelve a pedir si la cámara regresa)

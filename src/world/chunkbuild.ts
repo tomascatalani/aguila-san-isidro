@@ -114,8 +114,11 @@ function polyArea(pts: P2[]) { let A = 0; for (let i = 0; i < pts.length; i++) {
 export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: number) => number, mats: Materials, exclude: (x: number, z: number) => boolean, low = false) {
   const walls = new Emit(new GeoBuf()), roofs = new Emit(new GeoBuf());
   // detalle cercano en celdas de 125 m: se muestra solo alrededor de la cámara (miles de ventanas por chunk)
-  const DC = 125, detCells = new Map<string, { e: Emit; cx: number; cz: number }>();
-  let det: Emit = new Emit(new GeoBuf());
+  // detalle cercano en celdas de 125 m: completo (igual en las dos calidades) cerca de la cámara; en 'low', además,
+  // una versión mínima (vidrios, puertas, zócalo, vidrieras) para la media distancia
+  const DC = 125, detCells = new Map<string, { e: Emit; f: Emit | null; cx: number; cz: number }>();
+  let det: Emit = new Emit(new GeoBuf()), detF: Emit | null = null;
+  const fences: { x: number; z: number; hx: number; hz: number; yaw: number; top: number }[] = [];
   const solids: BuiltBuilding[] = [];
   const WUV = PLAIN_WALL_UV, RUV = PLAIN_ROOF_UV;
   const cWall = new THREE.Color(), cRoof = new THREE.Color(), cTmp = new THREE.Color(), cTrim = new THREE.Color('#f4f2ec');
@@ -125,7 +128,8 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
   const windowAt = (ax: number, az: number, ux: number, uz: number, nx: number, nz: number, along: number, y: number, w: number, hgt: number, shutters: boolean) => {
     det.wallRect(ax, az, ux, uz, nx, nz, along, w + 0.24, y - 0.12, y + hgt + 0.12, 0.03, cTrim);
     det.wallRect(ax, az, ux, uz, nx, nz, along, w, y, y + hgt, 0.05, cGlass);
-    if (shutters && !low) {
+    detF?.wallRect(ax, az, ux, uz, nx, nz, along, w, y, y + hgt, 0.05, cGlass);
+    if (shutters) {
       det.wallRect(ax, az, ux, uz, nx, nz, along - w / 2 - 0.12 - w / 4, w / 2, y - 0.05, y + hgt + 0.05, 0.04, cShut);
       det.wallRect(ax, az, ux, uz, nx, nz, along + w / 2 + 0.12 + w / 4, w / 2, y - 0.05, y + hgt + 0.05, 0.04, cShut);
     }
@@ -137,6 +141,7 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
     const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L;
     if (garage) { // portón de garaje
       det.wallRect(a[0], a[1], ux, uz, n[0], n[1], L / 2, Math.min(2.8, L - 0.6), g0, g0 + 2.2, 0.04, cTmp.set(r < 0.5 ? '#ecebe6' : '#6b4b33'));
+      detF?.wallRect(a[0], a[1], ux, uz, n[0], n[1], L / 2, Math.min(2.8, L - 0.6), g0, g0 + 2.2, 0.04, cTmp);
       return;
     }
     const slots = Math.max(1, Math.min(4, Math.floor(L / 2.7)));
@@ -148,6 +153,7 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
         if (f === 0 && k === doorSlot) {
           det.wallRect(a[0], a[1], ux, uz, n[0], n[1], along, 1.25, g0 - 0.1, g0 + 2.3, 0.03, cTrim);
           det.wallRect(a[0], a[1], ux, uz, n[0], n[1], along, 0.95, g0 + 0.15, g0 + 2.15, 0.05, cDoor);
+          detF?.wallRect(a[0], a[1], ux, uz, n[0], n[1], along, 0.95, g0 + 0.15, g0 + 2.15, 0.05, cDoor);
           // escalón
           const px = a[0] + ux * along + n[0] * 0.45, pz = a[1] + uz * along + n[1] * 0.45;
           det.box(px, pz, ux, uz, 0.85, 0.42, g0 - 0.3, g0 + 0.16, cTmp.set('#c9c3b8'), [0, 0]);
@@ -203,8 +209,8 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
     if (exclude(cx, cz)) continue;
     {
       const ix = Math.floor(cx / DC), iz = Math.floor(cz / DC), k = ix + '_' + iz;
-      let cell = detCells.get(k); if (!cell) detCells.set(k, (cell = { e: new Emit(new GeoBuf()), cx: (ix + 0.5) * DC, cz: (iz + 0.5) * DC }));
-      det = cell.e;
+      let cell = detCells.get(k); if (!cell) detCells.set(k, (cell = { e: new Emit(new GeoBuf()), f: low ? new Emit(new GeoBuf()) : null, cx: (ix + 0.5) * DC, cz: (iz + 0.5) * DC }));
+      det = cell.e; detF = cell.f;
     }
     const r1 = hash(cx, cz), r2 = hash(cz, cx), r3 = hash(cx * 1.7, cz * 0.3), r4 = hash(cz * 2.1 + 3, cx);
     const procFront = (flags & 2) !== 0 && n === 4;
@@ -274,7 +280,8 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
         if (minH <= 0) {
           // zócalo y cornisa de otro color
           det.wallRect(a[0], a[1], ux, uz, nx, nz, mid, L + 0.04, yb, g0 + 0.5, 0.03, cTmp.copy(cWall).multiplyScalar(brick ? 0.72 : 0.62));
-          if (!low) det.wallRect(a[0], a[1], ux, uz, nx, nz, mid, L + 0.1, yt - 0.28, yt, 0.06, brick ? cTrim : cTmp.copy(cWall).multiplyScalar(0.8));
+          detF?.wallRect(a[0], a[1], ux, uz, nx, nz, mid, L + 0.04, yb, g0 + 0.5, 0.03, cTmp);
+          det.wallRect(a[0], a[1], ux, uz, nx, nz, mid, L + 0.1, yt - 0.28, yt, 0.06, brick ? cTrim : cTmp.copy(cWall).multiplyScalar(0.8));
         }
         // ventanas / puerta / portón
         const isFront = !!front && nx * front[0] + nz * front[1] > 0.7;
@@ -320,7 +327,7 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
           det.box(fmx + ux * off + front[0] * pd / 2, fmz + uz * off + front[1] * pd / 2, ux, uz, pw, pd / 2, g0 - 0.3, g0 + 0.12, cTmp.set('#b9a58c'), [0, 0]); // piso de la galería
         }
         // jardín delantero: arbustos y cantero con flores
-        if (garden >= 2 && !low) {
+        if (garden >= 2) {
           const gcol = cTmp.set(r3 < 0.5 ? '#3e6a2c' : '#4f7a35');
           for (const sd of [-1, 1]) {
             const px = fmx + ux * sd * (rect.hu - 0.7) + front[0] * 0.9, pz = fmz + uz * sd * (rect.hu - 0.7) + front[1] * 0.9;
@@ -334,10 +341,12 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
           const mx = fmx + front[0] * (garden - 0.3), mz = fmz + front[1] * (garden - 0.3);
           const len = rect.hu * 2 + 3;
           const gy = ground(mx, mz);
-          if (r1 < 0.7) det.box(mx, mz, ux, uz, len / 2, 0.3, gy - 0.2, gy + 0.95, cTmp.set(r2 < 0.5 ? '#3f6b2e' : '#4b7834'), [0, 0], !low);
+          // el cerco es obstáculo (misma caja que se dibuja)
+          fences.push({ x: mx, z: mz, hx: len / 2, hz: r1 < 0.7 ? 0.3 : 0.1, yaw: Math.atan2(-uz, ux), top: gy + (r1 < 0.7 ? 0.95 : 1.1) });
+          if (r1 < 0.7) det.box(mx, mz, ux, uz, len / 2, 0.3, gy - 0.2, gy + 0.95, cTmp.set(r2 < 0.5 ? '#3f6b2e' : '#4b7834'), [0, 0], true);
           else {
             det.box(mx, mz, ux, uz, len / 2, 0.1, gy - 0.2, gy + 0.45, cTmp.copy(cWall), [0, 0], true);
-            if (!low) {
+            {
               det.box(mx, mz, ux, uz, len / 2, 0.025, gy + 1.05, gy + 1.1, cDark, [0, 0], true);
               for (let s2 = -len / 2; s2 <= len / 2 + 0.01; s2 += 0.6) det.box(mx + ux * s2, mz + uz * s2, ux, uz, 0.02, 0.02, gy + 0.45, gy + 1.08, cDark, [0, 0], false);
             }
@@ -377,6 +386,7 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
       const storefront = shop && L > 4 && (procN ? nx * procN[0] + nz * procN[1] > 0.7 : longest.includes(i));
       if (storefront && minH <= 0) {
         det.wallRect(a[0], a[1], ux, uz, nx, nz, L / 2, L - 0.8, g0 + 0.3, g0 + 2.9, 0.04, cTmp.set('#34404a'));
+        detF?.wallRect(a[0], a[1], ux, uz, nx, nz, L / 2, L - 0.8, g0 + 0.3, g0 + 2.9, 0.04, cTmp);
         // toldo inclinado
         const ac = cTmp.set(AWNINGS[Math.floor(hash(cx + i, cz) * AWNINGS.length)]);
         const P = (s: number, out: number, y: number) => new THREE.Vector3(a[0] + ux * s + nx * out, y, a[1] + uz * s + nz * out);
@@ -384,7 +394,7 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
         det.wallRect(a[0], a[1], ux, uz, nx, nz, L / 2, L - 0.8, g0 + 2.45, g0 + 2.75, 1.5, ac);
         // ventanas arriba si hay primer piso
         if (h > 6) for (let k = 0; k < Math.floor(L / 3); k++) windowAt(a[0], a[1], ux, uz, nx, nz, (k + 0.5) * (L / Math.floor(L / 3)), g0 + 4.0, 1.2, 1.3, false);
-      } else if ((shop || kind === 6) && L > 3 && !low) {
+      } else if ((shop || kind === 6) && L > 3) {
         for (let k = 0; k < Math.floor(L / 3.5); k++) windowAt(a[0], a[1], ux, uz, nx, nz, (k + 0.5) * (L / Math.floor(L / 3.5)), g0 + 1.0, 1.1, 1.4, false);
       }
       perim += L;
@@ -418,8 +428,14 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
   const meshes: THREE.Mesh[] = [];
   const add = (gb: GeoBuf, m: THREE.Material, near = false, name = '') => { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.name = name; me.castShadow = true; me.receiveShadow = true; if (near) me.userData.near = 1; meshes.push(me); } };
   add(walls.b, mats.wallHouse, false, 'paredes'); add(roofs.b, mats.roofTile, false, 'techos');
-  for (const cell of detCells.values()) { add(cell.e.b, mats.detail, true, 'detalle'); const me = meshes[meshes.length - 1]; if (me?.name === 'detalle' && me.userData.cx === undefined) { me.userData.cx = cell.cx; me.userData.cz = cell.cz; } }
-  return { meshes, solids };
+  for (const cell of detCells.values()) {
+    for (const [e, nm] of [[cell.e, 'detalle'], [cell.f, 'detalle-lejos']] as const) {
+      if (!e) continue;
+      const n0 = meshes.length; add(e.b, mats.detail, true, nm);
+      if (meshes.length > n0) { const me = meshes[meshes.length - 1]; me.userData.cx = cell.cx; me.userData.cz = cell.cz; me.userData.far = nm === 'detalle-lejos'; }
+    }
+  }
+  return { meshes, solids, fences };
 }
 
 // ------------------ calles ------------------
@@ -554,13 +570,49 @@ export function buildGreens(polys: number[][], ground: (x: number, z: number) =>
 }
 
 export function buildSmallWater(polys: number[][], ground: (x: number, z: number) => number, mats: Materials) {
-  const pool = new GeoBuf(), pond = new GeoBuf();
-  const c = new THREE.Color(1, 1, 1);
+  const pool = new GeoBuf(), pond = new GeoBuf(), coping = new GeoBuf();
+  const c = new THREE.Color(1, 1, 1), cCop = new THREE.Color('#e9e5db'), cIn = new THREE.Color('#9fd3e2');
   for (const p of polys) {
     const kind = p[0], ring = p.slice(1); const n = ring.length / 2; if (n < 3) continue;
     let cx = 0, cz = 0; for (let i = 0; i < n; i++) { cx += ring[i * 2]; cz += ring[i * 2 + 1]; }
-    const y = ground(cx / n, cz / n) + (kind === 1 ? 0.12 : 0.1);
+    const g0 = ground(cx / n, cz / n);
+    const y = g0 + 0.1;
     const contour: THREE.Vector2[] = []; for (let i = 0; i < n; i++) contour.push(new THREE.Vector2(ring[i * 2], ring[i * 2 + 1]));
+    if (kind === 1) {
+      // pileta: borde claro de 0,35 m (más alto que el agua) y pared interior celeste: el agua queda hundida
+      let area = 0; for (let i = 0; i < n; i++) { const a = contour[i], b = contour[(i + 1) % n]; area += a.x * b.y - b.x * a.y; }
+      const sgn = area > 0 ? 1 : -1, yc = g0 + 0.24, W = 0.35;
+      const out: THREE.Vector2[] = [];
+      for (let i = 0; i < n; i++) {
+        const pr = contour[(i + n - 1) % n], cu = contour[i], nx_ = contour[(i + 1) % n];
+        const e1 = new THREE.Vector2(cu.x - pr.x, cu.y - pr.y).normalize(), e2 = new THREE.Vector2(nx_.x - cu.x, nx_.y - cu.y).normalize();
+        const nm = new THREE.Vector2(e1.y + e2.y, -(e1.x + e2.x)).multiplyScalar(sgn);
+        const l = nm.length() || 1; nm.multiplyScalar(Math.min(2, 2 / Math.max(0.5, l)) / l);
+        out.push(new THREE.Vector2(cu.x + nm.x * W, cu.y + nm.y * W));
+      }
+      const quad = (a: THREE.Vector3, b: THREE.Vector3, cc: THREE.Vector3, d: THREE.Vector3, col: THREE.Color, up: boolean) => {
+        const nrm = up ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(d, a)).normalize();
+        const base = coping.pos.length / 3;
+        for (const v of [a, b, cc, d]) coping.vert(v.x, v.y, v.z, nrm.x, nrm.y, nrm.z, 0, 0, col);
+        // orientación: la normal geométrica hacia arriba / hacia adentro de la pileta
+        const gn = new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(cc, a));
+        if (up ? gn.y > 0 : gn.dot(nrm) > 0) coping.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+        else coping.idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+      };
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n, a = contour[i], b = contour[j], oa = out[i], ob = out[j];
+        quad(new THREE.Vector3(a.x, yc, a.y), new THREE.Vector3(b.x, yc, b.y), new THREE.Vector3(ob.x, yc, ob.y), new THREE.Vector3(oa.x, yc, oa.y), cCop, true);
+        // pared interior (de la superficie del agua al borde), mirando hacia el agua
+        const A = new THREE.Vector3(a.x, y, a.y), B = new THREE.Vector3(b.x, y, b.y), Bt = new THREE.Vector3(b.x, yc, b.y), At = new THREE.Vector3(a.x, yc, a.y);
+        const inward = new THREE.Vector3(cx / n - (a.x + b.x) / 2, 0, cz / n - (a.y + b.y) / 2);
+        const geo = new THREE.Vector3().subVectors(B, A).cross(new THREE.Vector3().subVectors(At, A));
+        if (geo.dot(inward) > 0) quad(A, B, Bt, At, cIn, false); else quad(B, A, At, Bt, cIn, false);
+        // canto exterior del borde
+        const O1 = new THREE.Vector3(oa.x, g0 - 0.05, oa.y), O2 = new THREE.Vector3(ob.x, g0 - 0.05, ob.y), O2t = new THREE.Vector3(ob.x, yc, ob.y), O1t = new THREE.Vector3(oa.x, yc, oa.y);
+        const go = new THREE.Vector3().subVectors(O2, O1).cross(new THREE.Vector3().subVectors(O1t, O1));
+        if (go.dot(inward) < 0) quad(O1, O2, O2t, O1t, cCop, false); else quad(O2, O1, O1t, O2t, cCop, false);
+      }
+    }
     const gb = kind === 1 ? pool : pond;
     const base = gb.pos.length / 3;
     for (const v of contour) gb.vert(v.x, y, v.y, 0, 1, 0, v.x / 4, v.y / 4, c);
@@ -570,7 +622,7 @@ export function buildSmallWater(polys: number[][], ground: (x: number, z: number
     }
   }
   const meshes: THREE.Mesh[] = [];
-  for (const [gb, m] of [[pool, mats.pool], [pond, mats.pond]] as const) { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.renderOrder = 4; me.receiveShadow = true; meshes.push(me); } }
+  for (const [gb, m] of [[pool, mats.pool], [pond, mats.pond], [coping, mats.detail]] as const) { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.renderOrder = 4; me.receiveShadow = true; meshes.push(me); } }
   return meshes;
 }
 

@@ -8,6 +8,7 @@ import { SatelliteTerrain, probeSatellite } from './terrain';
 import { MaquetaGround, type GroundMeta } from './maqueta';
 import { localToLatLon } from '../core/geo';
 import { buildBuildings, buildGreens, buildRoads, buildSmallWater, buildTrees, carGeometry, carSlots, CAR_COLORS, crownHiGeometry, crownSize, treeHash, treeTrunkH, type Materials, type TreeSet } from './chunkbuild';
+import { Vida, type RailChain } from './vida';
 import { buildCathedral, buildBoats, buildPlazaFurniture, buildHome, buildShore, HOME_COLORS } from './landmarks';
 import { createEnvironment, type Environment } from './env';
 import * as T from './textures';
@@ -17,7 +18,7 @@ import { CESIUM_ION_TOKEN } from '../core/config';
 interface ChunkState {
   key: string; cx: number; cz: number;
   data?: ChunkData; loading?: boolean; crowns?: boolean;
-  built?: boolean; group?: THREE.Group; trees?: TreeSet | null; greens?: THREE.Mesh[]; roadMeshes?: THREE.Mesh[]; detail?: THREE.Mesh[]; cars?: Float32Array; solidsDone?: boolean;
+  built?: boolean; group?: THREE.Group; trees?: TreeSet | null; greens?: THREE.Mesh[]; roadMeshes?: THREE.Mesh[]; detail?: THREE.Mesh[]; cars?: Float32Array; carBox?: number[]; fails?: number; retryAt?: number; solidsDone?: boolean;
 }
 
 export interface WorldDebug {
@@ -79,8 +80,9 @@ class World implements WorldApi {
   // obstáculos chicos (autos estacionados, bancos, faroles, monumento): grilla de 4 m con cajas orientadas
   // [x, z, hx, hz, cos, sin, top] por obstáculo; los autos salen de la misma lista determinista que se dibuja
   private props = new Map<number, number[]>();
+  private vida: Vida | null = null;
   /** objetos sueltos con visibilidad por distancia a la cámara (teselas de costa, mobiliario de la plaza) */
-  private lod: { o: THREE.Object3D; x: number; z: number; r: number; d: number; maxH: number }[] = [];
+  private lod: { o: THREE.Object3D; x: number; z: number; r: number; d: number; maxH: number; freed?: boolean }[] = [];
   /** Nivel del agua del río (y del mundo). */
   waterLevel = 0;
   // copas detalladas: UNA malla instanciada con los árboles a menos de nearTreeR de la cámara (el resto, copa simple por chunk)
@@ -106,10 +108,11 @@ class World implements WorldApi {
     this.low = q === 'low';
     this.root.name = 'world';
     ctx.scene.add(this.root);
-    const [meta, hbuf, roads] = await Promise.all([
+    const [meta, hbuf, roads, rails] = await Promise.all([
       loadJson<Meta>('meta.json'),
       fetch(DATA_URL + 'height.bin').then((r) => { if (!r.ok) throw new Error('world: falta height.bin'); return r.arrayBuffer(); }),
       loadJson<{ kind: string; p: number[] }[]>('roads.json'),
+      loadJson<RailChain[]>('rails.json').catch(() => [] as RailChain[]), // opcional: sin vías, sin trenes
     ]);
     this.meta = meta;
     this.hf = new HeightField(meta.height, hbuf, meta.waterY);
@@ -134,7 +137,7 @@ class World implements WorldApi {
     this.nearCrowns.setColorAt(0, new THREE.Color());
     this.osmRoot.add(this.nearCrowns);
     this.carR = this.low ? 90 : 200;
-    this.nearCars = new THREE.InstancedMesh(carGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.25 }), this.low ? 120 : 500);
+    this.nearCars = new THREE.InstancedMesh(carGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.25 }), this.low ? 300 : 600);
     this.nearCars.count = 0; this.nearCars.frustumCulled = false; this.nearCars.name = 'near-cars';
     this.nearCars.castShadow = !this.low && ctx.renderer.shadowMap.enabled;
     this.nearCars.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -181,6 +184,17 @@ class World implements WorldApi {
     const puerto = this.landmarks.find((l) => l.id === 'puerto');
     if (puerto) this.osmRoot.add(buildBoats(puerto.x, puerto.z, this.waterY, (x, z) => this.groundHeight(x, z) < this.waterY - 0.8, this.low ? 14 : 40));
 
+    // vida: trenes, globos y bandadas
+    {
+      const ids = ['plaza-mitre', 'hipodromo', 'quinta-pueyrredon'];
+      const spots = ids.map((id) => this.landmarks.find((l) => l.id === id)).filter((l): l is Landmark => !!l).map((l) => ({ x: l.x, z: l.z }));
+      const water: { x: number; z: number }[] = [];
+      const pu = this.landmarks.find((l) => l.id === 'puerto');
+      if (pu) for (const [dx, dz] of [[350, -350], [600, -200], [200, -600]]) if (this.isWater(pu.x + dx, pu.z + dz)) { water.push({ x: pu.x + dx, z: pu.z + dz }); break; }
+      this.vida = new Vida(rails, (x, z) => this.bakedGround(x, z), spots, water, this.low);
+      this.osmRoot.add(this.vida.group);
+    }
+
     this.addAttribution(ctx.uiRoot);
 
     // Chunks: cargamos ya los cercanos al centro (para que isBlocked funcione al aparecer); el resto en segundo plano.
@@ -208,7 +222,7 @@ class World implements WorldApi {
     const ctx = this.ctx, q = ctx.quality;
     this.net = 'online';
     this.terrain = new SatelliteTerrain((x, z) => this.groundHeight(x, z), {
-      maxZoom: this.low ? 18 : 19, radius: this.low ? 3000 : 6500, lodFactor: this.low ? 0.8 : 1.1, segments: this.low ? 16 : 32, maxTextures: this.low ? 160 : 400,
+      maxZoom: this.low ? 18 : 19, radius: this.low ? 3000 : 6500, lodFactor: this.low ? 0.8 : 1.1, segments: this.low ? 16 : 32, maxTextures: this.low ? 120 : 400,
     }, this.aniso);
     this.osmRoot.add(this.terrain.group);
     this.maqueta.setOverlay(true);
@@ -344,7 +358,7 @@ class World implements WorldApi {
       paving: road(T.sidewalkTexture(), { color: '#e6dfd2', vertexColors: true, transparent: true }),
       greenLow: road(null, { vertexColors: true }),
       detail: std({ vertexColors: true, roughness: 0.8 }),
-      pool: std({ color: '#3fb4d0', roughness: 0.05, metalness: 0.1, depthWrite: false, envMapIntensity: 1.2 }),
+      pool: std({ color: '#2b93b8', roughness: 0.2, metalness: 0, envMapIntensity: 0.45 }),
       pond: std({ color: '#3d7fae', roughness: 0.15, depthWrite: false }),
       trunk: std({ color: '#5a4636', roughness: 1 }),
       crown: std({ map: T.leafTexture(), vertexColors: true, roughness: 0.9, envMapIntensity: 0.6 }),
@@ -378,12 +392,12 @@ class World implements WorldApi {
     c.loading = true; this.loadingCount++;
     try {
       c.data = await loadJson<ChunkData>(`chunks/${c.key}.json`);
-      // especie con +8 = tronco sólido: lo publico en la grilla y dejo la especie limpia
+      // especie con +8 = marca de tronco del horneado: se limpia. Lo sólido tiene que coincidir con lo dibujado:
+      // TODOS los árboles que esta calidad dibuja (en 'low', uno de cada dos o los altos, igual que buildTrees) son obstáculo.
       const tr = c.data.t;
       for (let i = 0; i + 3 < tr.length; i += 4) {
-        if (tr[i + 3] < 8) continue;
-        tr[i + 3] -= 8;
-        if (tr[i + 2] < 5) continue;
+        if (tr[i + 3] >= 8) tr[i + 3] -= 8;
+        if (this.low && !((i / 4) % 2 === 0 || tr[i + 2] > 13)) continue;
         const k = (Math.floor(tr[i] / 2) + 8192) * 16384 + (Math.floor(tr[i + 1] / 2) + 8192);
         let a = this.trunks.get(k); if (!a) this.trunks.set(k, (a = []));
         a.push(tr[i], tr[i + 1]);
@@ -392,8 +406,18 @@ class World implements WorldApi {
       // autos estacionados (lista determinista): se dibujan solo cerca, pero son obstáculos siempre
       let seed = 7; for (const ch of c.key) seed = seed * 31 + ch.charCodeAt(0);
       c.cars = carSlots(c.data.r, this.meta.kinds, (x, z) => this.bakedGround(x, z), seed, (x, z) => this.landmarks.some((l) => l.id.startsWith('casa-') && Math.hypot(l.x - x, l.z - z) < 16) || this.inHomeLot(x, z, 3));
-      for (let i = 0; i < c.cars.length; i += 5) this.addProp(c.cars[i], c.cars[i + 2], 0.92, 2.2, c.cars[i + 3], c.cars[i + 1] + 1.45);
-    } catch (e) { console.warn(e); } finally { c.loading = false; this.loadingCount--; }
+      const bb = [Infinity, Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < c.cars.length; i += 5) {
+        this.addProp(c.cars[i], c.cars[i + 2], 0.92, 2.2, c.cars[i + 3], c.cars[i + 1] + 1.45);
+        bb[0] = Math.min(bb[0], c.cars[i]); bb[1] = Math.min(bb[1], c.cars[i + 2]); bb[2] = Math.max(bb[2], c.cars[i]); bb[3] = Math.max(bb[3], c.cars[i + 2]);
+      }
+      c.carBox = bb;
+    } catch (e) {
+      // caché negativa con espera creciente (1, 2, 5, 15, 30 s…); un solo aviso por chunk
+      c.fails = (c.fails ?? 0) + 1;
+      c.retryAt = performance.now() + [1, 2, 5, 15, 30][Math.min(c.fails - 1, 4)] * 1000;
+      if (c.fails === 1) console.warn(e);
+    } finally { c.loading = false; this.loadingCount--; }
   }
 
   /** Publica las copas del chunk en la grilla de alturas (el águila y la cámara pasan por encima). */
@@ -424,7 +448,10 @@ class World implements WorldApi {
     const gh = (x: number, z: number) => this.bakedGround(x, z);
     const b = buildBuildings(c.data.b, gh, this.mats, (x, z) => this.inHomeLot(x, z, 1.5), low);
     for (const m of b.meshes) { m.castShadow = this.ctx.renderer.shadowMap.enabled; m.receiveShadow = !low; g.add(m); }
-    if (!c.solidsDone) for (const s of b.solids) this.solids.add(makeSolid(s.ring, s.top, s.ridge));
+    if (!c.solidsDone) {
+      for (const s of b.solids) this.solids.add(makeSolid(s.ring, s.top, s.ridge));
+      for (const f of b.fences) this.addProp(f.x, f.z, f.hx, f.hz, f.yaw, f.top);
+    }
     c.solidsDone = true;
     c.roadMeshes = [...buildRoads(c.data.r, this.meta.kinds, gh, this.mats, true, low), ...buildSmallWater(c.data.w, gh, this.mats)];
     for (const m of c.roadMeshes) g.add(m);
@@ -465,12 +492,20 @@ class World implements WorldApi {
     this.env.update(focus, cam);
     this.waterNormal.offset.set(this.time * 0.004, this.time * 0.0025);
     for (const h of this.homes) h.update(this.time, cam.position, camH);
-    for (const l of this.lod) l.o.visible = camH < l.maxH && Math.hypot(l.x - cam.position.x, l.z - cam.position.z) - l.r < l.d;
+    this.vida?.update(dt, this.time, cam.position, focus, camH);
+    for (const l of this.lod) {
+      const dd = Math.hypot(l.x - cam.position.x, l.z - cam.position.z) - l.r;
+      l.o.visible = camH < l.maxH && dd < l.d;
+      // muy lejos: buffers de la GPU liberados (se vuelven a subir solos); las geometrías compartidas no se tocan
+      const m = l.o as THREE.Mesh;
+      if (dd > l.d + 1500) { if (!l.freed && m.isMesh && !(m as THREE.InstancedMesh).isInstancedMesh) { m.geometry.dispose(); l.freed = true; } } else l.freed = false;
+    }
 
     // carga progresiva: datos de los chunks más cercanos sin cargar
     const list = [...this.chunks.values()].sort((a, b) => Math.hypot(a.cx - focus.x, a.cz - focus.z) - Math.hypot(b.cx - focus.x, b.cz - focus.z));
     let n = 0;
-    for (const c of list) { if (!c.data && !c.loading && this.loadingCount < 4) { void this.loadChunk(c); if (++n >= 2) break; } }
+    const now = performance.now();
+    for (const c of list) { if (!c.data && !c.loading && this.loadingCount < 4 && !((c.retryAt ?? 0) > now)) { void this.loadChunk(c); if (++n >= 2) break; } }
     if (!this.osmRoot.visible) return;
     // construir con presupuesto de tiempo
     const t0 = performance.now();
@@ -490,7 +525,12 @@ class World implements WorldApi {
       const d = Math.max(0, Math.hypot(c.cx - cam.position.x, c.cz - cam.position.z) - 250);
       c.group.visible = d < chunkMax;
       if (c.roadMeshes) for (const m of c.roadMeshes) m.visible = d < (low ? 600 : 1200);
-      if (c.detail) for (const m of c.detail) m.visible = d < 600 && Math.hypot(m.userData.cx - cam.position.x, m.userData.cz - cam.position.z) - 88 < (low ? 140 : 420);
+      if (c.detail) for (const m of c.detail) {
+        // distancia de la cámara a la celda de 125 m: completo cerca (en 'low' ~60 m alrededor), mínimo en la media distancia
+        const nd = Math.hypot(Math.max(Math.abs(m.userData.cx - cam.position.x) - 62.5, 0), Math.max(Math.abs(m.userData.cz - cam.position.z) - 62.5, 0));
+        const near = nd < (low ? 60 : 330);
+        m.visible = d < 600 && (m.userData.far ? !near && nd < 200 : near);
+      }
       if (c.greens) for (const m of c.greens) m.visible = greensOn && d < 600;
       if (!c.trees) continue;
       c.trees.group.visible = d < treeMax;
@@ -534,18 +574,28 @@ class World implements WorldApi {
     // autos estacionados
     const CR = this.carR, CR2 = CR * CR, cm = this.nearCars, cap2 = cm.instanceMatrix.count;
     const m4 = new THREE.Matrix4(), col = new THREE.Color();
+    const cand: number[] = [], candI: number[] = [], candA: Float32Array[] = [];
     let k = 0;
     if (cam.y - this.bakedGround(cam.x, cam.z) < 120) for (const c of this.chunks.values()) {
-      if (!c.cars || !c.group?.visible) continue;
-      const dx = Math.max(c.cx - S / 2 - cam.x, 0, cam.x - c.cx - S / 2), dz = Math.max(c.cz - S / 2 - cam.z, 0, cam.z - c.cz - S / 2);
+      // (los autos salen de las calles del chunk, que pueden pasarse de su cuadrado: se usa la caja de los autos;
+      // tampoco importa si el chunk ya está construido: si bloquean, se dibujan)
+      if (!c.cars || !c.carBox) continue;
+      const bb = c.carBox;
+      const dx = Math.max(bb[0] - cam.x, 0, cam.x - bb[2]), dz = Math.max(bb[1] - cam.z, 0, cam.z - bb[3]);
       if (dx * dx + dz * dz > CR2) continue;
       const a = c.cars;
-      for (let i = 0; i < a.length && k < cap2; i += 5) {
-        const x = a[i] - cam.x, z = a[i + 2] - cam.z;
-        if (x * x + z * z > CR2) continue;
-        m4.makeRotationY(a[i + 3]); m4.setPosition(a[i], a[i + 1], a[i + 2]);
-        cm.setMatrixAt(k, m4); cm.setColorAt(k, col.set(CAR_COLORS[a[i + 4]])); k++;
+      for (let i = 0; i < a.length; i += 5) {
+        const x = a[i] - cam.x, z = a[i + 2] - cam.z, d2 = x * x + z * z;
+        if (d2 <= CR2) { cand.push(d2); candI.push(i); candA.push(a); }
       }
+    }
+    // los más cercanos primero si no entran todos (los cercanos son los que la nena puede tocar)
+    const nC = cand.length, ord = Array.from({ length: nC }, (_, j) => j);
+    if (nC > cap2) ord.sort((p, q) => cand[p] - cand[q]);
+    for (let j = 0; j < nC && k < cap2; j++) {
+      const i = candI[ord[j]], a = candA[ord[j]];
+      m4.makeRotationY(a[i + 3]); m4.setPosition(a[i], a[i + 1], a[i + 2]);
+      cm.setMatrixAt(k, m4); cm.setColorAt(k, col.set(CAR_COLORS[a[i + 4]])); k++;
     }
     cm.count = k; cm.instanceMatrix.needsUpdate = true; cm.instanceColor!.needsUpdate = true;
   }
@@ -564,6 +614,7 @@ class World implements WorldApi {
     const s = this.solids.find(x, z);
     if (s) h = Math.max(h, s.top + s.ridge * 0.5);
     const pt = this.propTop(x, z); if (pt > h) h = pt;
+    const tt = this.vida ? this.vida.carTop(x, z) : -Infinity; if (tt > h) h = tt;
     const ct = this.crownTop.get((Math.floor(x / 4) + 4096) * 8192 + (Math.floor(z / 4) + 4096));
     if (ct !== undefined && ct > h) h = ct;
     return Math.max(h, this.waterY);
@@ -613,6 +664,7 @@ class World implements WorldApi {
   isBlocked(x: number, z: number): boolean {
     if (this.solids.find(x, z) !== null) return true;
     if (this.propTop(x, z) > -Infinity) return true;
+    if (this.vida && this.vida.carTop(x, z) > -Infinity) return true; // trenes (se dibujan siempre que estén cerca)
     const gx = Math.floor(x / 2), gz = Math.floor(z / 2);
     for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
       const a = this.trunks.get((gx + i + 8192) * 16384 + (gz + j + 8192)); if (!a) continue;

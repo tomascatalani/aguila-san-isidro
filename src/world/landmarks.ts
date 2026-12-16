@@ -223,15 +223,19 @@ export function buildCathedral(ring: number[] | null, fallback: { x: number; z: 
   // sólidos para colisión
   const toWorld = (a: number, b: number) => { const v = new THREE.Vector3(a, 0, b).applyMatrix4(g.matrixWorld); return [v.x, v.z]; };
   const rect = (x0: number, x1: number, z0: number, z1: number) => [...toWorld(x0, z0), ...toWorld(x1, z0), ...toWorld(x1, z1), ...toWorld(x0, z1)];
-  const wAll = naveW / 2 + aisleW + 1;
+  const wAll = naveW / 2 + aisleW + 0.1; // pared de la nave lateral (los contrafuertes van aparte: entre ellos se pasa)
   const solids = [
     { ring: rect(xA, xF - tw, -naveW / 2, naveW / 2), top: y0 + naveH + rise * 0.6 },
-    { ring: rect(xT + trW / 2, xF - 1, -wAll, -naveW / 2), top: y0 + aisleH + 1.5 },
-    { ring: rect(xT + trW / 2, xF - 1, naveW / 2, wAll), top: y0 + aisleH + 1.5 },
+    { ring: rect(xT + trW / 2, xF - 1, -wAll, -naveW / 2), top: y0 + aisleH + 2.0 },
+    { ring: rect(xT + trW / 2, xF - 1, naveW / 2, wAll), top: y0 + aisleH + 2.0 },
     { ring: rect(xT - trW / 2, xT + trW / 2, -TW / 2, TW / 2), top: y0 + naveH + rise * 0.6 },
     { ring: rect(xA - naveW / 2, xA, -naveW / 2, naveW / 2), top: y0 + naveH },
     { ring: rect(xF - tw - 0.8, xF + 0.8, -tw / 2 - 0.8, tw / 2 + 0.8), top: y0 + TH + 4 },
   ];
+  for (const sd of [-1, 1]) for (let i = 0; i <= nb; i++) {
+    const xb = ax0 + i * bay, zb = sd * (naveW / 2 + aisleW + 0.55);
+    solids.push({ ring: rect(xb - 0.45, xb + 0.45, zb - 0.65, zb + 0.65), top: y0 + aisleH + 1.6 });
+  }
   const fr = toWorld(xF + 14, 0);
   return { group: g, solids, front: { x: fr[0], z: fr[1] } };
 }
@@ -444,6 +448,16 @@ function trisGeo(tris: number[][][], c: THREE.Vector3): THREE.BufferGeometry {
   return g;
 }
 
+let photoIds: Promise<string[]> | null = null;
+/** ids de casas con foto de fachada (public/homes/index.json; si falta o no es JSON, ninguna). */
+function homePhotoIds(): Promise<string[]> {
+  photoIds ??= fetch(`${import.meta.env.BASE_URL}homes/index.json`)
+    .then((r) => (r.ok && (r.headers.get('content-type') ?? '').includes('json') ? r.json() : []))
+    .then((v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []))
+    .catch(() => []);
+  return photoIds;
+}
+
 export function buildHome(id: string, sx: number, sz: number, fx: number, fz: number, color: string, ground: (x: number, z: number) => number) {
   const spec = HOME_SPECS[id] ?? DEFAULT_HOME;
   const g = new THREE.Group(); g.name = 'casa ' + id;
@@ -631,11 +645,16 @@ export function buildHome(id: string, sx: number, sz: number, fx: number, fz: nu
   beam.position.set(hx, top + beamH / 2 - 1, hz); beam.renderOrder = 19; beam.visible = false; g.add(beam);
   // foto opcional de la fachada: public/homes/<id>.jpg (si existe, cubre el frente del volumen principal)
   const W0 = v0.s[1] - v0.s[0], H0 = v0.floors * FH + 0.25;
-  new THREE.TextureLoader().load(`${import.meta.env.BASE_URL}homes/${id}.jpg`, (t) => {
-    t.colorSpace = THREE.SRGBColorSpace;
-    const ph = new THREE.Mesh(new THREE.PlaneGeometry(W0, H0), new THREE.MeshStandardMaterial({ map: t, roughness: 0.8 }));
-    ph.position.set((X(v0.s[0]) + X(v0.s[1])) / 2, H0 / 2, v0.f[0] - 0.2); ph.rotation.y = Math.PI; g.add(ph);
-  }, undefined, () => { /* sin foto: queda la fachada procedural */ });
+  // solo se pide si el manifiesto public/homes/index.json (lista de ids con foto) la nombra: nada de pedidos a ciegas
+  void homePhotoIds().then((ids) => {
+    if (!ids.includes(id)) return;
+    new THREE.TextureLoader().load(`${import.meta.env.BASE_URL}homes/${id}.jpg`, (t) => {
+      t.colorSpace = THREE.SRGBColorSpace;
+      const ph = new THREE.Mesh(new THREE.PlaneGeometry(W0, H0), new THREE.MeshStandardMaterial({ map: t, roughness: 0.8 }));
+      ph.position.set((X(v0.s[0]) + X(v0.s[1])) / 2, H0 / 2, v0.f[0] - 0.2); ph.rotation.y = Math.PI;
+      g.add(ph); ph.updateMatrixWorld(true);
+    }, undefined, () => { /* sin foto: queda la fachada procedural */ });
+  });
   mergeStatic(g, new Set([flag, beam]));
   g.updateMatrixWorld(true);
   const beamWorld = new THREE.Vector3();
@@ -721,14 +740,15 @@ export function buildShore(grid: { x0: number; z0: number; step: number; nx: num
     }
     o.push(p[p.length - 1]); return o;
   };
-  const sand = new THREE.Color('#bfae86'), mud = new THREE.Color('#948868');
+  const sand = new THREE.Color('#b8a47c'), mud = new THREE.Color('#8a7c5c'), wet = new THREE.Color('#6b6250'), grassy = new THREE.Color('#7f8d55'), cc = new THREE.Color();
   // salida en teselas de 400 m (visibilidad por distancia desde World.update: la costa entera son decenas de km)
   const T = 400;
-  type Tile = { pos: number[]; col: number[]; idx: number[]; reeds: THREE.Matrix4[]; cx: number; cz: number };
+  type Tile = { pos: number[]; col: number[]; idx: number[]; reeds: THREE.Matrix4[]; reedCol: string[]; cx: number; cz: number };
+  const REED_COLS = ['#6f7f3c', '#82904a', '#9a9a58', '#a99d62', '#5e7034'];
   const tiles = new Map<string, Tile>();
   const tileAt = (x: number, z: number) => {
     const ix = Math.floor(x / T), iz = Math.floor(z / T), k = ix + '_' + iz;
-    let t = tiles.get(k); if (!t) tiles.set(k, (t = { pos: [], col: [], idx: [], reeds: [], cx: (ix + 0.5) * T, cz: (iz + 0.5) * T }));
+    let t = tiles.get(k); if (!t) tiles.set(k, (t = { pos: [], col: [], idx: [], reeds: [], reedCol: [], cx: (ix + 0.5) * T, cz: (iz + 0.5) * T }));
     return t;
   };
   let seed = 5; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
@@ -753,20 +773,36 @@ export function buildShore(grid: { x0: number; z0: number; step: number; nx: num
       let nxl = -dz, nzl = dx; // normal: hacia tierra
       if (ground(p[i][0] + nxl * 4, p[i][1] + nzl * 4) < ground(p[i][0] - nxl * 4, p[i][1] - nzl * 4)) { nxl = -nxl; nzl = -nzl; }
       const [x, z] = p[i];
-      const c = rnd() < 0.5 ? sand : mud;
+      // color: manchas a lo largo de la costa (arena seca / barro / restos de pasto), franja mojada más oscura junto al agua
+      const nA = 0.5 + 0.5 * Math.sin(x * 0.051 + Math.sin(z * 0.037) * 2.3) * Math.cos(z * 0.043 - x * 0.019);
+      const nB = 0.5 + 0.5 * Math.sin(x * 0.17 + z * 0.13 + Math.sin(x * 0.07) * 1.7);
+      // ancho de la playa: hasta donde el suelo sube ~1,2 m sobre el agua (en la barranca la cinta se angosta y no trepa)
+      let wmax = 3;
+      while (wmax < 25 && ground(x + nxl * (wmax + 1), z + nzl * (wmax + 1)) < waterY + 1.2) wmax++;
+      const sc2 = wmax / 25;
       const v: number[] = [];
       for (let k = 0; k < NP; k++) {
-        const px = x + nxl * OFF[k], pz = z + nzl * OFF[k];
-        const y = k === 0 ? waterY + LIFT[0] : Math.max(waterY + LIFT[k], gMax(px, pz) + LIFT[k]);
-        v.push(px, y, pz, c.r, c.g, c.b, AL[k]);
+        const o = OFF[k] > 0 ? OFF[k] * sc2 : OFF[k];
+        const px = x + nxl * o, pz = z + nzl * o;
+        // pegada al suelo: 7-11 cm sobre groundHeight (apenas arriba del suelo maqueta, que va a +5 cm); nunca flota
+        const gl = ground(px, pz);
+        const y = k === 0 ? waterY + LIFT[0] : Math.max(waterY + LIFT[k], Math.min(gMax(px, pz), gl + 0.04) + 0.07);
+        cc.copy(sand).lerp(mud, Math.min(1, nA * 0.9 + (rnd() - 0.5) * 0.25));
+        if (k <= 2) cc.multiplyScalar(0.72 + 0.1 * nB).lerp(wet, 0.35); // mojada
+        else if (k >= 4) cc.lerp(grassy, Math.max(0, nB - 0.35) * (k - 3) * 0.35); // pasto ralo hacia tierra
+        cc.multiplyScalar(0.9 + rnd() * 0.16);
+        v.push(px, y, pz, cc.r, cc.g, cc.b, AL[k]);
       }
       prof.push(v);
       // juncos: matas en la orilla (un poco adentro del agua y en el barro)
-      if (rnd() < (low ? 0.3 : 0.6)) for (let t = low ? 1 : 1 + Math.floor(rnd() * 3); t > 0; t--) {
+      // juncales: más densos donde el barro manda
+      if (rnd() < (low ? 0.3 : 0.45) + nA * 0.3) for (let t = 1 + Math.floor(rnd() * (low ? 2 : 3)); t > 0; t--) {
         const off = -1.5 + rnd() * 5, sl = (rnd() - 0.5) * 3, rx = x + nxl * off - nzl * sl, rz = z + nzl * off + nxl * sl;
         q.setFromAxisAngle(Y, rnd() * 6.28);
         const s = 1.0 + rnd() * 0.9;
-        tileAt(rx, rz).reeds.push(m4.clone().compose(new THREE.Vector3(rx, Math.max(waterY, ground(rx, rz)), rz), q, sc.set(s, s * (0.8 + rnd() * 0.6), s)));
+        const tl = tileAt(rx, rz);
+        tl.reeds.push(m4.clone().compose(new THREE.Vector3(rx, Math.max(waterY, ground(rx, rz)), rz), q, sc.set(s, s * (0.8 + rnd() * 0.6), s)));
+        tl.reedCol.push(REED_COLS[Math.floor(rnd() * REED_COLS.length)]);
       }
     }
     for (let i = 0; i + 1 < p.length; i++) {
@@ -776,15 +812,16 @@ export function buildShore(grid: { x0: number; z0: number; step: number; nx: num
     }
   }
   const ribbonMat = new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, depthWrite: false, roughness: 0.95, side: THREE.DoubleSide });
-  // mata de juncos: 7 hojas finas (triángulos) en abanico, ~1.6 m
+  // mata de juncos: 11 hojas (triángulos) en abanico, 1-2 m
   const rp: number[] = [];
-  for (let k = 0; k < 7; k++) {
-    const a = (k / 7) * Math.PI * 2, lean = 0.25 + (k % 3) * 0.12, h = 1.2 + (k % 4) * 0.2;
-    const bx = Math.cos(a) * 0.12, bz = Math.sin(a) * 0.12, px = -Math.sin(a) * 0.08, pz = Math.cos(a) * 0.08;
+  for (let k = 0; k < 11; k++) {
+    const a = (k / 11) * Math.PI * 2 + (k % 2) * 0.3, lean = 0.15 + (k % 3) * 0.14, h = 1.0 + ((k * 7) % 5) * 0.22;
+    const bx = Math.cos(a) * (0.08 + (k % 2) * 0.1), bz = Math.sin(a) * (0.08 + (k % 2) * 0.1), px = -Math.sin(a) * 0.09, pz = Math.cos(a) * 0.09;
     rp.push(bx - px, 0, bz - pz, bx + px, 0, bz + pz, bx + Math.cos(a) * lean, h, bz + Math.sin(a) * lean);
   }
   const rg = new THREE.BufferGeometry(); rg.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); rg.computeVertexNormals();
-  const reedMat = new THREE.MeshStandardMaterial({ color: '#7d8a4a', roughness: 0.9, side: THREE.DoubleSide });
+  const reedMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, side: THREE.DoubleSide });
+  const rcol = new THREE.Color();
   for (const t of tiles.values()) {
     if (t.idx.length) {
       const geo = new THREE.BufferGeometry();
@@ -798,7 +835,7 @@ export function buildShore(grid: { x0: number; z0: number; step: number; nx: num
     }
     if (t.reeds.length) {
       const im = new THREE.InstancedMesh(rg, reedMat, t.reeds.length);
-      t.reeds.forEach((mm, i) => im.setMatrixAt(i, mm));
+      t.reeds.forEach((mm, i) => { im.setMatrixAt(i, mm); im.setColorAt(i, rcol.set(t.reedCol[i])); });
       im.computeBoundingSphere(); im.name = 'juncos'; im.userData = { cx: t.cx, cz: t.cz, kind: 'reeds' }; g.add(im);
     }
   }
