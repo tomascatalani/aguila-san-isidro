@@ -153,7 +153,7 @@ class World implements WorldApi {
     // a pie / vuelo bajo con Google oculto: no se actualizan teselas (CPU libre). Mientras está oculto pero alto: 1 de cada 3 cuadros.
     if (this.googleActive || (high && (++this.googleFrame % 3 === 0))) g.update(dt);
     const st = (g.tiles as unknown as { stats: { downloading: number; parsing: number } }).stats;
-    const settled = g.loadedModels > 20 && st.downloading + st.parsing < 4;
+    const settled = g.loadedModels > 20 && st.downloading + st.parsing < 12;
     // alineación vertical: UNA sola vez, con teselas ya asentadas cerca de la cámara; después queda congelada
     if (!g.aligned && settled && high) {
       const cam = this.ctx.camera.position;

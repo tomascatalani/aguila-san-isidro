@@ -40,7 +40,7 @@ export class GoogleTiles {
     tiles.lruCache.minBytesSize = (quality === 'high' ? 450 : 200) * 2 ** 20;
     // concurrencia acotada (evita 429 de Google)
     tiles.downloadQueue.maxJobs = quality === 'high' ? 6 : 4;
-    tiles.parseQueue.maxJobs = 1;
+    tiles.parseQueue.maxJobs = quality === 'high' ? 4 : 2;
     tiles.setCamera(camera);
     tiles.setResolutionFromRenderer(camera, renderer);
     tiles.addEventListener('load-model', (e: { scene?: THREE.Object3D }) => {
