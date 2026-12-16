@@ -30,11 +30,14 @@ export interface Look {
   photo: boolean;
   /** mostrar etiqueta flotante */
   showLabel: boolean;
+  /** vestido (color) con cinta (color): en vez de remera + pantalón */
+  dress?: { color: string; sash: string };
 }
 
 // Elegidos mirando las caras reales de public/faces (pelo, barba, piel).
 const FAMILY: Record<string, Partial<Look>> = {
-  nena: { hair: '#5b3b26', hairStyle: 'bob', sleeves: 'short', legs: 'long', shoes: '#f8f9fa', skin: '#f3d2bd', build: 'kid' },
+  // en sus fotos usa vestidos celestes/blancos de princesa con zapatillas blancas
+  nena: { hair: '#5b3b26', hairStyle: 'bob', sleeves: 'short', legs: 'shorts', shoes: '#f8f9fa', skin: '#f3d2bd', build: 'kid', dress: { color: '#a9d2f7', sash: '#ff6fa8' } },
   tom: { hair: '#1f1713', hairStyle: 'short', beard: false, sleeves: 'short', legs: 'long', shoes: '#212529', skin: '#d9a98a', build: 'man' },
   barbara: { hair: '#3a2417', hairStyle: 'long', sleeves: 'long', legs: 'long', shoes: '#7c2d12', skin: '#e8b99c', build: 'woman' },
   giuli: { hair: '#4a3426', hairStyle: 'bun', sleeves: 'short', legs: 'long', shoes: '#343a40', skin: '#d8a88a', build: 'woman' },
