@@ -8,7 +8,10 @@ import { createUi } from './ui';
 async function main() {
   const app = document.getElementById('app')!;
   const uiRoot = document.getElementById('ui')!;
-  const quality: 'low' | 'high' = /Mobi|Android|iPad|Tablet/i.test(navigator.userAgent) ? 'low' : 'high';
+  // iPadOS se presenta como Macintosh: detectar táctil por maxTouchPoints. ?q=high|low fuerza la calidad.
+  const qParam = new URLSearchParams(location.search).get('q');
+  const isTouchDevice = /Mobi|Android|iPad|iPhone|Tablet/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1;
+  const quality: 'low' | 'high' = qParam === 'high' || qParam === 'low' ? qParam : isTouchDevice ? 'low' : 'high';
 
   const renderer = new THREE.WebGLRenderer({ antialias: quality === 'high', logarithmicDepthBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, quality === 'high' ? 2 : 1.5));

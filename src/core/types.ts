@@ -68,6 +68,10 @@ export interface HumanoidRig {
 }
 
 export interface GameContext {
+  /** Lo setea src/player en init: pide a la cámara encuadrar suavemente un punto del mundo durante unos segundos (p.ej. un familiar recién encontrado). */
+  focusOn?: (x: number, z: number, seconds?: number) => void;
+  /** Lo setea src/ui en init: dice una frase corta en voz alta (la jugadora tiene 4 años y no lee). Puede no existir todavía: llamar con ctx.say?.(...) en runtime. */
+  say?: (text: string) => void;
   /** Posiciones de los NPC de la familia (lo conecta main desde src/characters). */
   npcPositions?: () => { id: string; name?: string; x: number; z: number }[];
   /** Lo setea main.ts con la implementación de src/characters. Si falta, usar un placeholder. */
