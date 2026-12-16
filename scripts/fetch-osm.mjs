@@ -549,17 +549,18 @@ const homeMarks = [];
 // Lotes CONFIRMADOS por la familia: punto de vereda frente a la casa + dirección vereda→casa (coordenadas locales fijas,
 // no se recalculan por numeración). Solo coordenadas; calle y número nunca salen del script.
 const HOME_FIXED = {
-  'casa-barbara': { x: 284.1, z: -141.3, fx: 0.509, fz: 0.861 },
-  'casa-giuli': { x: -499.0, z: 2665.2, fx: -0.877, fz: 0.481 },
+  // lot = [s0, s1, f0, f1]: volumen de la casa en ejes de calle (s lateral, f hacia adentro), igual que HOME_SPECS del runtime
+  'casa-barbara': { x: 284.1, z: -141.3, fx: 0.509, fz: 0.861, lot: [-6, 3.5, 4.2, 20.5] },
+  'casa-giuli': { x: -499.0, z: 2665.2, fx: -0.877, fz: 0.481, lot: [-5, 6.5, 3.5, 13] },
   // casa de techo gris de dos volúmenes, centro real en (1450.9, -137.9)
-  'casa-tom': { x: 1444.9, z: -126.4, fx: 0.462, fz: -0.887 },
+  'casa-tom': { x: 1444.9, z: -126.4, fx: 0.462, fz: -0.887, lot: [-4, 3.5, 5.5, 18] },
 };
 for (const home of HOMES) {
   const fixed = HOME_FIXED[home.id];
   if (fixed) {
     const blocked = !!(gget(fixed.x, fixed.z) & BLD);
     console.log(`Casa ${home.id}: posición fija (${fixed.x}, ${fixed.z})${blocked ? ' ¡OJO: dentro de un edificio OSM!' : ''}`);
-    homeMarks.push({ id: home.id, name: home.name, ...fixed });
+    homeMarks.push({ id: home.id, name: home.name, x: fixed.x, z: fixed.z, fx: fixed.fx, fz: fixed.fz, lot: fixed.lot });
     continue;
   }
   const st = norm(home.street);
@@ -612,15 +613,19 @@ for (const home of HOMES) {
   homeMarks.push({ id: home.id, name: home.name, x: r1(spot[0]), z: r1(spot[1]), fx: Math.round(dir[0] * 1000) / 1000, fz: Math.round(dir[1] * 1000) / 1000 });
 }
 
-// Lote de cada casa de la familia: sin otras casas ni árboles encima (el runtime dibuja la casa propia ~9×8 m,
-// con la fachada a 4.5 m del punto de vereda y el centro a 8.5 m).
+// Lote de cada casa de la familia: sin otras casas ni árboles sobre los volúmenes que dibuja el runtime
+// (si no hay volumen conocido, un rectángulo genérico de 9×8 m a 4.5 m de la vereda).
 {
-  const centers = homeMarks.map((h) => [h.x + h.fx * 8.5, h.z + h.fz * 8.5]);
-  const near = (x, z, r) => centers.some(([cx, cz]) => Math.hypot(x - cx, z - cz) < r);
-  const keepB = (b) => { const [cx, cz] = centroid(b.ring); return !near(cx, cz, 11); };
+  const inLot = (x, z, pad) => homeMarks.some((h) => {
+    const [s0, s1, f0, f1] = h.lot ?? [-4.5, 4.5, 4.5, 12.5];
+    const dx = x - h.x, dz = z - h.z, f = dx * h.fx + dz * h.fz, s = -dx * h.fz + dz * h.fx;
+    return s > s0 - pad && s < s1 + pad && f > Math.max(1.6, f0 - pad) && f < f1 + pad;
+  });
+  const keepB = (b) => { const [cx, cz] = centroid(b.ring); return !inLot(cx, cz, 1.5) && !b.ring.some((p) => inLot(p[0], p[1], -0.4)); };
   for (const list of [buildings, procHouses]) { const k = list.filter(keepB); list.length = 0; list.push(...k); }
-  const kt = trees.filter((t) => !near(t[0], t[1], 8)); trees.length = 0; trees.push(...kt);
+  const kt = trees.filter((t) => !inLot(t[0], t[1], 1.0)); trees.length = 0; trees.push(...kt);
 }
+for (const h of homeMarks) delete h.lot;
 
 // ---------- 8. Hitos ----------
 function findNamed(re, pred = () => true) {

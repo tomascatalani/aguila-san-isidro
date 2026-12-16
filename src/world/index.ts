@@ -55,7 +55,23 @@ class World implements WorldApi {
   private yOffset = 0;
   private waterY = 0;
   private low = false;
-  private homes: { center: { x: number; z: number }; update(t: number): void }[] = [];
+  private homes: { center: { x: number; z: number }; ring: number[]; extra: number[][]; update(t: number): void }[] = [];
+
+  /** ¿El punto cae dentro (con margen) de algún volumen de las casas de la familia? */
+  private inHomeLot(x: number, z: number, pad: number): boolean {
+    for (const h of this.homes) for (const r of [h.ring, ...h.extra]) {
+      const n = r.length / 2; let area = 0;
+      for (let i = 0; i < n; i++) { const j = (i + 1) % n; area += r[i * 2] * r[j * 2 + 1] - r[j * 2] * r[i * 2 + 1]; }
+      const sg = Math.sign(area) || 1; let inside = true;
+      for (let i = 0; i < n && inside; i++) {
+        const j = (i + 1) % n, ex = r[j * 2] - r[i * 2], ez = r[j * 2 + 1] - r[i * 2 + 1], L = Math.hypot(ex, ez) || 1;
+        const d = (sg * (ex * (z - r[i * 2 + 1]) - ez * (x - r[i * 2]))) / L; // >0 adentro
+        if (d < -pad) inside = false;
+      }
+      if (inside) return true;
+    }
+    return false;
+  }
   // copas de árboles: grilla de 4 m con la altura del tope (para surfaceHeight)
   private crownTop = new Map<number, number>();
   // copas detalladas: UNA malla instanciada con los árboles a menos de nearTreeR de la cámara (el resto, copa simple por chunk)
@@ -132,9 +148,10 @@ class World implements WorldApi {
       const color = HOME_COLORS[l.id];
       if (!color) continue;
       const m = meta.landmarks.find((q) => q.id === l.id) as { fx?: number; fz?: number } | undefined;
-      const h = buildHome(l.x, l.z, m?.fx ?? 0, m?.fz ?? 1, color, (x, z) => this.bakedGround(x, z));
+      const h = buildHome(l.id, l.x, l.z, m?.fx ?? 0, m?.fz ?? 1, color, (x, z) => this.bakedGround(x, z));
       this.osmRoot.add(h.group);
       this.solids.add(makeSolid(h.ring, h.top));
+      for (const r of h.extra) this.solids.add(makeSolid(r, h.top));
       this.homes.push(h);
       (l as Landmark & { color?: string }).color = color;
     }
@@ -219,7 +236,7 @@ class World implements WorldApi {
       return;
     }
     // híbrido con histéresis alta; si Google no está asentado, quedamos en OSM
-    const want = this.tilesMode === 'google' ? g.aligned : (g.aligned && (this.googleActive ? camH > 60 : camH > 90 && settled));
+    const want = this.tilesMode === 'google' ? g.aligned : (g.aligned && (this.googleActive ? camH > 70 : camH > 85 && settled));
     if (want !== this.googleActive && this.fade.phase === 0) this.fade = { phase: 1, t: 0, target: want };
     this.stepFade(dt);
   }
@@ -356,11 +373,11 @@ class World implements WorldApi {
     const low = this.low;
     const g = new THREE.Group(); g.name = 'chunk ' + c.key;
     const gh = (x: number, z: number) => this.bakedGround(x, z);
-    const b = buildBuildings(c.data.b, gh, this.mats, (x, z) => this.homes.some((h) => Math.hypot(h.center.x - x, h.center.z - z) < 11), low);
+    const b = buildBuildings(c.data.b, gh, this.mats, (x, z) => this.inHomeLot(x, z, 1.5), low);
     for (const m of b.meshes) { m.castShadow = this.ctx.renderer.shadowMap.enabled; m.receiveShadow = !low; g.add(m); }
     for (const s of b.solids) this.solids.add(makeSolid(s.ring, s.top, s.ridge));
     let seed = 7; for (const ch of c.key) seed = seed * 31 + ch.charCodeAt(0);
-    c.cars = carSlots(c.data.r, this.meta.kinds, gh, seed, (x, z) => this.homes.some((h) => Math.hypot(h.center.x - x, h.center.z - z) < 24));
+    c.cars = carSlots(c.data.r, this.meta.kinds, gh, seed, (x, z) => this.landmarks.some((l) => l.id.startsWith('casa-') && Math.hypot(l.x - x, l.z - z) < 16) || this.inHomeLot(x, z, 3));
     c.roadMeshes = [...buildRoads(c.data.r, this.meta.kinds, gh, this.mats, true, low), ...buildSmallWater(c.data.w, gh, this.mats)];
     for (const m of c.roadMeshes) g.add(m);
     c.detail = b.meshes.filter((m) => m.userData.near);

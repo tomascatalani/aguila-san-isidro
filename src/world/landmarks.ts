@@ -405,89 +405,224 @@ function homeIconTexture(color: string): THREE.CanvasTexture {
  * alero) mirando a la calle, jardín al frente con cerco bajo detrás de la vereda, ventanas también a los costados.
  * (sx,sz) = punto en la vereda; (fx,fz) = dirección de la vereda hacia la casa.
  */
-export function buildHome(sx: number, sz: number, fx: number, fz: number, color: string, ground: (x: number, z: number) => number) {
-  const g = new THREE.Group(); g.name = 'casa';
-  const W = 9, D = 8, H = 3.1;
-  const fenceOff = 1.5;          // del punto de vereda a la línea municipal (cerco): la vereda queda libre
-  const setback = 4.5;           // del punto de vereda a la fachada (jardín al frente)
-  const cx = sx + fx * (setback + D / 2), cz = sz + fz * (setback + D / 2);
-  const y0 = Math.max(ground(cx, cz), ground(sx + fx * setback, sz + fz * setback));
-  g.position.set(cx, y0, cz);
-  g.rotation.y = Math.atan2(fx, fz) + Math.PI; // +Z local = frente (mira a la calle)
-  const wall = new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
-  const base = new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.62), roughness: 0.9 });
-  const white = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.6 });
-  const roofM = new THREE.MeshStandardMaterial({ color: '#b8432c', roughness: 0.7 });
-  const glass = new THREE.MeshStandardMaterial({ color: '#86b9dc', roughness: 0.1, metalness: 0.3, envMapIntensity: 1.2 });
-  const wood = new THREE.MeshStandardMaterial({ color: '#6e4426', roughness: 0.7 });
-  const shutter = new THREE.MeshStandardMaterial({ color: '#2f6e4f', roughness: 0.7 });
+/** Forma real de cada casa de la familia (solo geometría, sin dirección): volúmenes en ejes de calle.
+ *  s = lateral (derecha mirando la casa desde la vereda), f = hacia adentro desde el punto de vereda. */
+interface HomeVolume { s: [number, number]; f: [number, number]; floors: number; roof: 'hip' | 'gable' | 'gableSide' | 'mono' | 'flat'; roofColor: string; }
+interface HomeSpec { wall: string; trim: string; shutter: string; volumes: HomeVolume[]; door: number; fence: 'ligustro' | 'reja'; paved?: boolean; tree?: [number, number]; }
+const HOME_SPECS: Record<string, HomeSpec> = {
+  // techo de tejas: volumen al frente con techo a cuatro aguas y cuerpo trasero más oscuro
+  'casa-barbara': { wall: '#f1e8d8', trim: '#ffffff', shutter: '#2f6e4f', door: -1.2, fence: 'ligustro',
+    volumes: [{ s: [-4.5, 3.5], f: [4.2, 12], floors: 1, roof: 'hip', roofColor: '#b5563a' }, { s: [-6, 1], f: [12, 20.5], floors: 1, roof: 'gable', roofColor: '#8d3f2b' }] },
+  // techo gris de dos volúmenes: frente de dos plantas con chapa gris a un agua, cuerpo de atrás con losa gris
+  'casa-tom': { wall: '#ecebe6', trim: '#f8f8f6', shutter: '#3b3f44', door: 1.5, fence: 'reja', paved: true,
+    volumes: [{ s: [-4, 3.5], f: [5.5, 11.5], floors: 2, roof: 'mono', roofColor: '#5a5e63' }, { s: [-4, 3.5], f: [11.5, 18], floors: 1, roof: 'flat', roofColor: '#8a8d91' }] },
+  // losa blanca (dos plantas) y ala de una planta con techo oscuro; árbol grande al frente
+  'casa-giuli': { wall: '#f3f0ea', trim: '#ffffff', shutter: '#6b4a32', door: 2.8, fence: 'ligustro', tree: [-2.5, 3.2],
+    volumes: [{ s: [0, 6.5], f: [3.5, 13], floors: 2, roof: 'flat', roofColor: '#e4e2dc' }, { s: [-5, 0], f: [3.5, 11], floors: 1, roof: 'hip', roofColor: '#3f4045' }] },
+};
+const DEFAULT_HOME: HomeSpec = { wall: '#f1e8d8', trim: '#ffffff', shutter: '#2f6e4f', door: -1, fence: 'ligustro',
+  volumes: [{ s: [-4.5, 4.5], f: [4.5, 12.5], floors: 1, roof: 'gable', roofColor: '#b8432c' }] };
+
+/** Geometría de triángulos sueltos, con las caras orientadas hacia afuera de `c`. */
+function trisGeo(tris: number[][][], c: THREE.Vector3): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3(), n = new THREE.Vector3(), m = new THREE.Vector3();
+  for (const t of tris) {
+    a.fromArray(t[0]); b.fromArray(t[1]); d.fromArray(t[2]);
+    n.subVectors(b, a).cross(m.subVectors(d, a));
+    m.copy(a).add(b).add(d).multiplyScalar(1 / 3).sub(c);
+    if (n.dot(m) < 0) pos.push(...t[0], ...t[2], ...t[1]); else pos.push(...t[0], ...t[1], ...t[2]);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+export function buildHome(id: string, sx: number, sz: number, fx: number, fz: number, color: string, ground: (x: number, z: number) => number) {
+  const spec = HOME_SPECS[id] ?? DEFAULT_HOME;
+  const g = new THREE.Group(); g.name = 'casa ' + id;
+  // marco local: +Z = hacia la casa (f), +X = -s (izquierda mirando la casa)
+  const X = (s: number) => -s;
+  const vs = spec.volumes;
+  const s0 = Math.min(...vs.map((v) => v.s[0])), s1 = Math.max(...vs.map((v) => v.s[1]));
+  const f0 = Math.min(...vs.map((v) => v.f[0])), f1 = Math.max(...vs.map((v) => v.f[1]));
+  const at = (s: number, f: number): [number, number] => [sx + fx * f - fz * s, sz + fz * f + fx * s];
+  const yFront = ground(...at((s0 + s1) / 2, f0)), yMid = ground(...at((s0 + s1) / 2, (f0 + f1) / 2));
+  const y0 = Math.max(yFront, yMid, ground(sx, sz));
+  g.position.set(sx, y0, sz);
+  g.rotation.y = Math.atan2(fx, fz);
+  const FH = 2.8; // altura de piso
+  const wallM = new THREE.MeshStandardMaterial({ color: spec.wall, roughness: 0.88 });
+  const baseM = new THREE.MeshStandardMaterial({ color: new THREE.Color(spec.wall).multiplyScalar(0.7), roughness: 0.9 });
+  const trimM = new THREE.MeshStandardMaterial({ color: spec.trim, roughness: 0.6 });
+  const glassM = new THREE.MeshStandardMaterial({ color: '#6f93ad', roughness: 0.08, metalness: 0.4, envMapIntensity: 1.3 });
+  const woodM = new THREE.MeshStandardMaterial({ color: '#6b4329', roughness: 0.7 });
+  const shutM = new THREE.MeshStandardMaterial({ color: spec.shutter, roughness: 0.7 });
+  const roofMats = new Map<string, THREE.MeshStandardMaterial>();
+  const roofM = (c: string) => { let m = roofMats.get(c); if (!m) { m = new THREE.MeshStandardMaterial({ color: c, roughness: 0.75, metalness: 0.05 }); roofMats.set(c, m); } return m; };
   const add = (geo: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z: number, ry = 0) => {
     const me = new THREE.Mesh(geo, m); me.position.set(x, y, z); me.rotation.y = ry; me.castShadow = true; me.receiveShadow = true; g.add(me); return me;
   };
-  // cuerpo (baja 1 m por si el terreno no es plano) + zócalo más oscuro
-  add(new THREE.BoxGeometry(W, H + 1, D), wall, 0, (H + 1) / 2 - 1, 0);
-  add(new THREE.BoxGeometry(W + 0.06, 1.5, D + 0.06), base, 0, -0.25, 0);
-  // techo a dos aguas (cumbrera paralela al frente) con alero
-  const shape = new THREE.Shape([new THREE.Vector2(-D / 2 - 0.7, -0.15), new THREE.Vector2(D / 2 + 0.7, -0.15), new THREE.Vector2(0, 2.4)]);
-  const roof = new THREE.ExtrudeGeometry(shape, { depth: W + 0.8, bevelEnabled: false });
-  roof.rotateY(Math.PI / 2); roof.translate(-(W + 0.8) / 2, 0, 0);
-  add(roof, roofM, 0, H, 0);
-  const gable = new THREE.ShapeGeometry(new THREE.Shape([new THREE.Vector2(-D / 2, 0), new THREE.Vector2(D / 2, 0), new THREE.Vector2(0, 2.1)]));
-  for (const s of [-1, 1]) add(gable, wall, s * (W / 2 + 0.01), H, 0, s * Math.PI / 2);
-  // ventana con marco, postigos y alféizar, sobre una pared (n = normal local en XZ)
-  const winGeo = { frame: new THREE.BoxGeometry(1.5, 1.35, 0.1), glass: new THREE.BoxGeometry(1.2, 1.1, 0.1), bar: new THREE.BoxGeometry(0.06, 1.1, 0.12),
-    shut: new THREE.BoxGeometry(0.62, 1.35, 0.06), sill: new THREE.BoxGeometry(1.7, 0.08, 0.25) };
-  const windowAt = (x: number, z: number, ry: number) => {
-    const w = new THREE.Group(); w.position.set(x, 0, z); w.rotation.y = ry; g.add(w);
-    const put = (geo: THREE.BufferGeometry, m: THREE.Material, px: number, py: number, pz: number) => { const me = new THREE.Mesh(geo, m); me.position.set(px, py, pz); w.add(me); };
-    put(winGeo.frame, white, 0, 1.75, 0.03); put(winGeo.glass, glass, 0, 1.75, 0.07); put(winGeo.bar, white, 0, 1.75, 0.1);
-    put(winGeo.shut, shutter, -1.1, 1.75, 0.06); put(winGeo.shut, shutter, 1.1, 1.75, 0.06);
-    put(winGeo.sill, white, 0, 1.03, 0.12);
+  const box = (sx_: number, sy: number, sz_: number, m: THREE.Material, x: number, y: number, z: number) => add(new THREE.BoxGeometry(sx_, sy, sz_), m, x, y, z);
+  // ventana apaisada con marco, vidrio, postigos y alféizar; (x,z) sobre la pared, normal local (nx,nz)
+  const windowAt = (x: number, y: number, z: number, nx: number, nz: number, w = 1.4, h = 1.15) => {
+    const ry = Math.atan2(nx, nz);
+    const wg = new THREE.Group(); wg.position.set(x, y, z); wg.rotation.y = ry; g.add(wg);
+    const put = (geo: THREE.BufferGeometry, m: THREE.Material, px: number, py: number, pz: number) => { const me = new THREE.Mesh(geo, m); me.position.set(px, py, pz); wg.add(me); };
+    put(new THREE.BoxGeometry(w + 0.2, h + 0.2, 0.08), trimM, 0, 0, 0.03);
+    put(new THREE.BoxGeometry(w, h, 0.08), glassM, 0, 0, 0.06);
+    put(new THREE.BoxGeometry(0.05, h, 0.1), trimM, 0, 0, 0.09);
+    put(new THREE.BoxGeometry(w + 0.35, 0.07, 0.22), trimM, 0, -h / 2 - 0.12, 0.1);
+    put(new THREE.BoxGeometry(w / 2, h + 0.15, 0.05), shutM, -(w * 0.75 + 0.12), 0, 0.05);
+    put(new THREE.BoxGeometry(w / 2, h + 0.15, 0.05), shutM, w * 0.75 + 0.12, 0, 0.05);
   };
-  // frente: puerta de madera con marco, escalón y alero sobre la puerta; dos ventanas
-  const F = D / 2;
-  add(new THREE.BoxGeometry(1.5, 2.45, 0.12), white, -0.9, 1.2, F + 0.03);
-  add(new THREE.BoxGeometry(1.1, 2.2, 0.1), wood, -0.9, 1.1, F + 0.08);
-  add(new THREE.SphereGeometry(0.06, 8, 6), new THREE.MeshStandardMaterial({ color: '#d8b13a', metalness: 0.8, roughness: 0.3 }), -0.5, 1.05, F + 0.16);
-  add(new THREE.BoxGeometry(2.2, 0.18, 1.1), white, -0.9, 0.09, F + 0.55);
-  add(new THREE.BoxGeometry(2.4, 0.12, 1.3), roofM, -0.9, 2.75, F + 0.65);
-  windowAt(-3.2, F, 0); windowAt(2.6, F, 0);
-  // costados y fondo también con ventanas
-  windowAt(W / 2, -1.6, Math.PI / 2); windowAt(W / 2, 1.8, Math.PI / 2);
-  windowAt(-W / 2, -1.6, -Math.PI / 2); windowAt(-W / 2, 1.8, -Math.PI / 2);
-  windowAt(-2.2, -F, Math.PI); windowAt(2.2, -F, Math.PI);
-  // jardín al frente: cerco bajo en la línea municipal con portón abierto, caminito y canteros con flores
-  const fenceZ = F + setback - fenceOff;
-  const fenceM = white;
-  const seg = (x0: number, x1: number) => add(new THREE.BoxGeometry(x1 - x0, 0.8, 0.12), fenceM, (x0 + x1) / 2, 0.4, fz);
-  seg(-W / 2 - 0.5, -1.6); seg(-0.2, W / 2 + 0.5);
-  for (const s of [-1, 1]) add(new THREE.BoxGeometry(0.12, 0.8, setback - fenceOff), fenceM, s * (W / 2 + 0.5), 0.4, F + (setback - fenceOff) / 2);
-  add(new THREE.BoxGeometry(1.2, 0.06, setback - fenceOff), new THREE.MeshStandardMaterial({ color: '#d8cdb8', roughness: 0.9 }), -0.9, 0.03, F + (setback - fenceOff) / 2);
-  const lawn = new THREE.MeshStandardMaterial({ color: '#6f9e45', roughness: 1 });
-  add(new THREE.BoxGeometry(W + 1, 0.04, setback - fenceOff), lawn, 0, 0.01, F + (setback - fenceOff) / 2).castShadow = false;
-  const flowers = ['#ff5c8a', '#ffd23f', '#ffffff', '#b06cff'];
-  const fl = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.22, 0), new THREE.MeshStandardMaterial({ roughness: 0.8 }), 26);
-  const m4 = new THREE.Matrix4(), col = new THREE.Color();
-  for (let i = 0; i < 26; i++) {
-    const side = i < 13 ? -1 : 1, k = i % 13;
-    const x = side < 0 ? -W / 2 + 0.2 + k * 0.17 : 0.4 + k * 0.3, z = F + 0.6 + (k % 2) * 0.4;
-    m4.makeTranslation(x, 0.25 + (k % 3) * 0.05, z); fl.setMatrixAt(i, m4); fl.setColorAt(i, col.set(flowers[i % flowers.length]));
+  const rings: number[][] = [];
+  let top = 0;
+  vs.forEach((v, vi) => {
+    const xa = X(v.s[1]), xb = X(v.s[0]), za = v.f[0], zb = v.f[1];
+    const W = xb - xa, D = zb - za, cx = (xa + xb) / 2, cz = (za + zb) / 2;
+    const H = v.floors * FH + 0.25;
+    box(W, H + 1, D, wallM, cx, (H + 1) / 2 - 1, cz);
+    box(W + 0.08, 1.45, D + 0.08, baseM, cx, -0.275, cz); // zócalo (0.45 m visibles)
+    box(W + 0.16, 0.18, D + 0.16, trimM, cx, H - 0.09, cz); // cornisa
+    if (v.floors > 1) box(W + 0.06, 0.12, D + 0.06, trimM, cx, FH + 0.05, cz); // moldura entre pisos
+    // techo
+    const oh = v.roof === 'flat' ? 0 : 0.5;
+    const a = W / 2 + oh, b = D / 2 + oh, y = H;
+    const C = new THREE.Vector3(cx, y - 1, cz);
+    const P = (px: number, py: number, pz: number) => [cx + px, py, cz + pz];
+    const rm = roofM(v.roofColor);
+    if (v.roof === 'flat') {
+      box(W + 0.1, 0.25, D + 0.1, rm, cx, y + 0.12, cz);
+      for (const [px, pz, lx, lz] of [[0, D / 2, W + 0.3, 0.2], [0, -D / 2, W + 0.3, 0.2], [W / 2, 0, 0.2, D + 0.3], [-W / 2, 0, 0.2, D + 0.3]]) box(lx, 0.7, lz, wallM, cx + px, y + 0.35, cz + pz);
+      top = Math.max(top, y + 0.7);
+    } else if (v.roof === 'mono') {
+      const r = Math.min(2.2, D * 0.18); // agua hacia atrás, más alto al frente
+      const t = [[P(-a, y + r, -b), P(a, y + r, -b), P(a, y, b)], [P(-a, y + r, -b), P(a, y, b), P(-a, y, b)]];
+      add(trisGeo(t, C), rm, 0, 0, 0);
+      // muros laterales triangulares hasta el techo
+      const side = [[P(-W / 2, y, -D / 2), P(-W / 2, y + r * (1 - oh / (2 * b)), -D / 2), P(-W / 2, y, D / 2)], [P(W / 2, y, -D / 2), P(W / 2, y + r * (1 - oh / (2 * b)), -D / 2), P(W / 2, y, D / 2)],
+        [P(-W / 2, y, -D / 2), P(W / 2, y, -D / 2), P(W / 2, y + r * (1 - oh / (2 * b)), -D / 2)], [P(-W / 2, y, -D / 2), P(W / 2, y + r * (1 - oh / (2 * b)), -D / 2), P(-W / 2, y + r * (1 - oh / (2 * b)), -D / 2)]];
+      add(trisGeo(side, new THREE.Vector3(cx, y, cz)), wallM, 0, 0, 0);
+      top = Math.max(top, y + r);
+    } else {
+      // cumbrera a lo largo del lado más largo (gable/hip) o paralela al frente (gableSide)
+      const alongZ = v.roof === 'gableSide' ? false : D >= W;
+      const span = alongZ ? a : b, len = alongZ ? b : a;
+      const r = Math.min(3.2, span * 0.75);
+      const hip = v.roof === 'hip';
+      const ins = hip ? Math.min(span, len * 0.45) : 0;
+      // en coordenadas (u = a lo largo de la cumbrera, w = transversal)
+      const Q = (u: number, yy: number, w: number) => alongZ ? P(w, yy, u) : P(u, yy, w);
+      const t: number[][][] = [];
+      t.push([Q(-len, y, -span), Q(len, y, -span), Q(len - ins, y + r, 0)], [Q(-len, y, -span), Q(len - ins, y + r, 0), Q(-len + ins, y + r, 0)]);
+      t.push([Q(-len, y, span), Q(len, y, span), Q(len - ins, y + r, 0)], [Q(-len, y, span), Q(len - ins, y + r, 0), Q(-len + ins, y + r, 0)]);
+      if (hip) { t.push([Q(len, y, -span), Q(len, y, span), Q(len - ins, y + r, 0)], [Q(-len, y, -span), Q(-len, y, span), Q(-len + ins, y + r, 0)]); }
+      add(trisGeo(t, C), rm, 0, 0, 0);
+      if (!hip) {
+        const sp0 = span - oh, rr = r * (sp0 / span), l0 = len - oh;
+        add(trisGeo([[Q(l0, y, -sp0), Q(l0, y, sp0), Q(l0, y + rr, 0)], [Q(-l0, y, -sp0), Q(-l0, y, sp0), Q(-l0, y + rr, 0)]], new THREE.Vector3(cx, y, cz)), wallM, 0, 0, 0);
+      }
+      top = Math.max(top, y + r);
+    }
+    // ventanas: frente (solo si el volumen asoma al frente), costados y fondo
+    const front = za <= f0 + 1.5;
+    for (let fl = 0; fl < v.floors; fl++) {
+      const wy = fl * FH + 1.45;
+      if (front) {
+        const slots = Math.max(1, Math.min(3, Math.floor(W / 2.6)));
+        for (let k = 0; k < slots; k++) {
+          const wx = xa + (W * (k + 0.5)) / slots;
+          if (fl === 0 && vi === 0 && Math.abs(wx - X(spec.door)) < 1.4) continue;
+          windowAt(wx, wy, za, 0, -1);
+        }
+      }
+      for (const sgn of [-1, 1]) {
+        const n = Math.max(1, Math.floor(D / 4));
+        for (let k = 0; k < n; k++) windowAt(sgn > 0 ? xb : xa, wy, za + (D * (k + 0.5)) / n, sgn, 0, 1.2, 1.05);
+      }
+      windowAt(cx, wy, zb, 0, 1, 1.2, 1.05);
+    }
+    rings.push([xa, za, xb, za, xb, zb, xa, zb]);
+  });
+  // puerta principal con marco, escalón y alerito
+  const v0 = vs[0], dz = v0.f[0], dx = X(spec.door);
+  box(1.35, 2.35, 0.1, trimM, dx, 1.17, dz - 0.04);
+  box(1.0, 2.15, 0.1, woodM, dx, 1.07, dz - 0.09);
+  add(new THREE.SphereGeometry(0.05, 8, 6), new THREE.MeshStandardMaterial({ color: '#d8b13a', metalness: 0.8, roughness: 0.3 }), dx - 0.35, 1.05, dz - 0.16);
+  box(1.8, 0.16, 0.9, trimM, dx, 0.08, dz - 0.45);
+  box(2.0, 0.1, 1.0, roofM(v0.roofColor), dx, 2.65, dz - 0.5);
+  if (vs.some((v) => v.floors === 1 && v.f[0] <= f0 + 1.5) && spec.paved) {
+    // portón de garage en el frente pavimentado
+    const gv = vs.find((v) => v.f[0] <= f0 + 1.5)!;
+    const gx = X(gv.s[1]) + 1.7;
+    box(2.6, 2.2, 0.08, new THREE.MeshStandardMaterial({ color: '#d9d9d6', roughness: 0.5, metalness: 0.3 }), gx, 1.1, gv.f[0] - 0.05);
   }
-  g.add(fl);
-  // mástil con banderín del color
-  const pole = add(new THREE.CylinderGeometry(0.06, 0.06, 7, 6), white, W / 2 - 0.3, 3.5, F + 1.4);
-  void pole;
+  // jardín/patio de frente, cerco bajo (≤1 m) en la línea municipal, caminito
+  const lineZ = 1.6, gw = s1 - s0 + 1.2, gx = (X(s0) + X(s1)) / 2, gd = f0 - lineZ;
+  if (gd > 0.4) {
+    const ground_ = spec.paved ? new THREE.MeshStandardMaterial({ color: '#c9c1b3', roughness: 0.95 }) : new THREE.MeshStandardMaterial({ color: '#6f9e45', roughness: 1 });
+    const lawn = box(gw, 0.05, gd, ground_, gx, 0.02, lineZ + gd / 2); lawn.castShadow = false;
+    if (!spec.paved) box(1.1, 0.06, gd, new THREE.MeshStandardMaterial({ color: '#d8cdb8', roughness: 0.9 }), dx, 0.04, lineZ + gd / 2);
+  }
+  const fenceH = spec.fence === 'ligustro' ? 0.95 : 0.9;
+  const fenceM = spec.fence === 'ligustro' ? new THREE.MeshStandardMaterial({ color: '#3f6f2c', roughness: 1 }) : new THREE.MeshStandardMaterial({ color: '#2d2f31', roughness: 0.5, metalness: 0.5 });
+  const xL = X(s1) - 0.6, xR = X(s0) + 0.6;
+  const gate0 = dx - 0.7, gate1 = dx + 0.7;
+  const fenceSeg = (x0: number, x1: number) => {
+    if (x1 - x0 < 0.2) return;
+    if (spec.fence === 'ligustro') box(x1 - x0, fenceH, 0.6, fenceM, (x0 + x1) / 2, fenceH / 2, lineZ + 0.3);
+    else {
+      box(x1 - x0, 0.4, 0.2, trimM, (x0 + x1) / 2, 0.2, lineZ + 0.1);
+      box(x1 - x0, 0.05, 0.05, fenceM, (x0 + x1) / 2, fenceH, lineZ + 0.1);
+      for (let x = x0 + 0.1; x < x1; x += 0.14) box(0.03, fenceH - 0.4, 0.03, fenceM, x, 0.4 + (fenceH - 0.4) / 2, lineZ + 0.1);
+    }
+  };
+  if (gd > 0.4) { fenceSeg(xL, gate0); fenceSeg(gate1, xR); }
+  // canteros con flores al pie de la fachada
+  if (!spec.paved) {
+    const flowers = ['#ff5c8a', '#ffd23f', '#ffffff', '#b06cff'];
+    const fl = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.2, 0), new THREE.MeshStandardMaterial({ roughness: 0.8 }), 24);
+    const m4 = new THREE.Matrix4(), col = new THREE.Color();
+    const fa = X(v0.s[1]) + 0.3, fb = X(v0.s[0]) - 0.3;
+    for (let i = 0; i < 24; i++) {
+      let x = fa + ((fb - fa) * i) / 23; if (Math.abs(x - dx) < 0.9) x += x < dx ? -0.9 : 0.9;
+      m4.makeTranslation(x, 0.22 + (i % 3) * 0.05, dz - 0.45 - (i % 2) * 0.3); fl.setMatrixAt(i, m4); fl.setColorAt(i, col.set(flowers[i % flowers.length]));
+    }
+    g.add(fl);
+  }
+  // árbol del jardín (si la foto muestra uno)
+  if (spec.tree) {
+    const [ts, tf] = spec.tree;
+    add(new THREE.CylinderGeometry(0.18, 0.25, 3.2, 6), new THREE.MeshStandardMaterial({ color: '#5a4636', roughness: 1 }), X(ts), 1.6, tf);
+    add(new THREE.IcosahedronGeometry(3.2, 1), new THREE.MeshStandardMaterial({ color: '#3f6a2e', roughness: 0.9, flatShading: true }), X(ts), 5.2, tf);
+  }
+  // mástil con banderín del color del personaje
+  const poleX = Math.abs(X(s1) + 0.4 - dx) < 1.6 ? X(s0) - 0.4 : X(s1) + 0.4, poleZ = lineZ + Math.max(0.6, gd * 0.5);
+  add(new THREE.CylinderGeometry(0.06, 0.06, 7, 6), trimM, poleX, 3.5, poleZ);
   const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.1), new THREE.MeshStandardMaterial({ color, side: THREE.DoubleSide, roughness: 0.8 }));
-  flag.position.set(W / 2 - 0.3 - 0.9, 6.4, F + 1.4); g.add(flag);
-  // ícono flotante (sprite, siempre visible de frente)
+  flag.position.set(poleX + 0.9, 6.4, poleZ); g.add(flag);
+  // ícono flotante sobre la casa
   const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: homeIconTexture(color), depthWrite: false }));
-  icon.position.set(0, H + 6, 0); icon.scale.setScalar(4); g.add(icon);
+  const iconY = top + 4;
+  icon.position.set((X(v0.s[0]) + X(v0.s[1])) / 2, iconY, (v0.f[0] + v0.f[1]) / 2); icon.scale.setScalar(4); g.add(icon);
+  // foto opcional de la fachada: public/homes/<id>.jpg (si existe, cubre el frente del volumen principal)
+  const W0 = v0.s[1] - v0.s[0], H0 = v0.floors * FH + 0.25;
+  new THREE.TextureLoader().load(`${import.meta.env.BASE_URL}homes/${id}.jpg`, (t) => {
+    t.colorSpace = THREE.SRGBColorSpace;
+    const ph = new THREE.Mesh(new THREE.PlaneGeometry(W0, H0), new THREE.MeshStandardMaterial({ map: t, roughness: 0.8 }));
+    ph.position.set((X(v0.s[0]) + X(v0.s[1])) / 2, H0 / 2, v0.f[0] - 0.2); ph.rotation.y = Math.PI; g.add(ph);
+  }, undefined, () => { /* sin foto: queda la fachada procedural */ });
   mergeStatic(g, new Set([flag]));
   g.updateMatrixWorld(true);
-  const corner = (a: number, b: number) => { const v = new THREE.Vector3(a, 0, b).applyMatrix4(g.matrixWorld); return [v.x, v.z]; };
-  const ring = [...corner(-W / 2, -D / 2), ...corner(W / 2, -D / 2), ...corner(W / 2, D / 2), ...corner(-W / 2, D / 2)];
+  const toW = (x: number, z: number) => { const p = new THREE.Vector3(x, 0, z).applyMatrix4(g.matrixWorld); return [p.x, p.z]; };
+  const mainR = rings[0];
+  const ring = [...toW(mainR[0], mainR[1]), ...toW(mainR[2], mainR[3]), ...toW(mainR[4], mainR[5]), ...toW(mainR[6], mainR[7])];
+  const extra = rings.slice(1).map((r) => [...toW(r[0], r[1]), ...toW(r[2], r[3]), ...toW(r[4], r[5]), ...toW(r[6], r[7])]);
+  const c = toW((X(s0) + X(s1)) / 2, (f0 + f1) / 2);
   return {
-    group: g, ring, top: y0 + H + 1.2, center: { x: cx, z: cz },
-    update(t: number) { icon.position.y = H + 6 + Math.sin(t * 2) * 0.4; flag.rotation.y = Math.sin(t * 3) * 0.25; },
+    group: g, ring, extra, top: y0 + top, center: { x: c[0], z: c[1] },
+    update(t: number) { icon.position.y = iconY + Math.sin(t * 2) * 0.4; flag.rotation.y = Math.sin(t * 3) * 0.25; },
   };
 }
