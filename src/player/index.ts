@@ -37,6 +37,7 @@ const EDGE_MARGIN = 250;
 const CAM_PITCH_MIN = -0.45;
 const CAM_PITCH_MAX = 1.35;
 const BASE_FOV = 65;
+const BASE_HFOV = 90;        // FOV horizontal buscado en pantallas anchas
 const MAX_FOV_ADD = 13;      // FOV máx ~78°
 
 const TAU = Math.PI * 2;
@@ -90,6 +91,10 @@ export function createPlayer(): PlayerApi {
   const camPos = new THREE.Vector3();
   let camInit = false;
   let glideSign = 1;
+  const kbKeys = new Set<string>();
+  let lastBaseFov = BASE_FOV;
+  const tune = { flyDist: 2.7, flyPitch: 0.38 }; // cerca y un poco desde arriba: águila ≥20% del alto en celular apaisado
+  const KB_TURN = 1.8; // rad/s: giro con A/D o flechas (la cámara acompaña)
   let focusReq: { x: number; z: number; t: number } | null = null;
   let ctrlYaw = 0, stickIdle = 1, followRamp = 0, camYawAuto = 0, whiskerT = 0, girlAlpha = 1;
   let girlMats: THREE.Material[] = [];
@@ -384,17 +389,31 @@ export function createPlayer(): PlayerApi {
 
     // Marco de control: el stick se interpreta relativo a ctrlYaw (= cámara al empezar a empujar).
     // De costado ctrlYaw sigue lento a la cámara -> curva amplia y estable; hacia atrás no la sigue -> va recto.
-    const stick = Math.hypot(mx, my);
+    // PC: A/D y flechas izquierda/derecha GIRAN (nena + cámara juntas), W/S van adelante/atrás.
+    // W solo = caminar; Shift = correr. En celular (joystick) sigue el control relativo a la cámara.
+    const kbx = (kbKeys.has('KeyD') || kbKeys.has('ArrowRight') ? 1 : 0) - (kbKeys.has('KeyA') || kbKeys.has('ArrowLeft') ? 1 : 0);
+    const kby = (kbKeys.has('KeyW') || kbKeys.has('ArrowUp') ? 1 : 0) - (kbKeys.has('KeyS') || kbKeys.has('ArrowDown') ? 1 : 0);
+    const kbSteer = kbx !== 0 && Math.sign(mx) === kbx && Math.abs(mx) > 0.6;
+    const kbFwd = kby !== 0 && Math.sign(my) === kby && Math.abs(my) > 0.6;
+    if (kbSteer) {
+      const t = kby < 0 ? -kbx : kbx; // marcha atrás: giro como un auto
+      camYaw = wrap(camYaw + t * KB_TURN * (kby !== 0 ? 0.8 : 1) * (inp.sprint ? 0.85 : 1) * dt);
+      ctrlYaw = camYaw; stickIdle = 0; lookIdle = Math.max(lookIdle, 3);
+    }
+    let mxE = kbSteer ? 0 : mx, myE = kbSteer ? (kby !== 0 ? kby : 0) : my;
+    if (kbFwd || kbSteer) myE *= 0.7; // teclado: W = caminar (el botón/Shift corre)
+    if (kbSteer && kby === 0) facing = wrap(facing + wrap(camYaw - facing) * damp(10, dt)); // gira en el lugar
+    const stick = Math.hypot(mxE, myE);
     if (stick < 0.15) { stickIdle += dt; if (stickIdle > 0.15) ctrlYaw = camYaw; }
     else {
       stickIdle = 0;
-      const side = Math.abs(mx) / Math.max(stick, 1e-6); // |sin| del ángulo del stick
+      const side = Math.abs(mxE) / Math.max(stick, 1e-6); // |sin| del ángulo del stick
       const d = wrap(camYaw - ctrlYaw);
       const rate = 0.32 * side * Math.min(1, Math.abs(d) / 0.5);
       ctrlYaw = wrap(ctrlYaw + Math.sign(d) * Math.min(Math.abs(d), rate * dt));
     }
-    let wx = Math.cos(ctrlYaw) * mx + Math.sin(ctrlYaw) * my;
-    let wz = Math.sin(ctrlYaw) * mx - Math.cos(ctrlYaw) * my;
+    let wx = Math.cos(ctrlYaw) * mxE + Math.sin(ctrlYaw) * myE;
+    let wz = Math.sin(ctrlYaw) * mxE - Math.cos(ctrlYaw) * myE;
     const wl = Math.hypot(wx, wz);
     if (wl > 1) { wx /= wl; wz /= wl; }
 
@@ -703,13 +722,14 @@ export function createPlayer(): PlayerApi {
     } else if (flyingCam && lookIdle > 2.2) {
       // la cámara vuelve sola detrás del águila
       camYaw = wrap(camYaw + wrap(heading - camYaw) * damp(2.2, dt));
-      const wantPitch = clamp(0.26 - pitch * 0.35, 0.08, 0.7);
+      const wantPitch = clamp(tune.flyPitch - pitch * 0.35, 0.08, 0.7);
       camPitch += (wantPitch - camPitch) * damp(2.2, dt);
     }
     camPitch = clamp(camPitch, CAM_PITCH_MIN, CAM_PITCH_MAX);
 
     const spd = mode === 'fly' || land ? Math.min(flySpeed, 45) : Math.hypot(vel.x, vel.z);
-    const wantDist = flyingCam ? 4.6 + clamp((spd - 10) * 0.05, 0, 1.8)
+    const fovK = Math.pow(Math.tan(THREE.MathUtils.degToRad(25)) / Math.tan(THREE.MathUtils.degToRad(lastBaseFov / 2)), 0.6); // pantalla menos ancha: un poco más cerca
+    const wantDist = flyingCam ? tune.flyDist * fovK + clamp((spd - 10) * 0.04, 0, 0.8)
       : mode === 'transforming' ? 5 : 3.3 + 0.5 * clamp(spd / RUN_SPEED, 0, 1);
 
     if (!camInit) { camTarget.copy(focus); camDist = wantDist; }
@@ -777,7 +797,11 @@ export function createPlayer(): PlayerApi {
     camRoll += (wantRoll - camRoll) * damp(3, dt);
     cam.rotateZ(camRoll);
 
-    const wantFov = BASE_FOV + (flyingCam ? MAX_FOV_ADD * clamp((Math.min(spd, 50) - 15) / 30, 0, 1) : 3 * clamp(spd / RUN_SPEED, 0, 1));
+    // pantalla ancha (celular apaisado ~844x390): FOV vertical más cerrado -> nena y águila más grandes
+    const aspect = cam.aspect > 0 ? cam.aspect : 16 / 9;
+    const baseFov = clamp((2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(BASE_HFOV / 2)) / aspect) * 180) / Math.PI, 46, BASE_FOV);
+    lastBaseFov = baseFov;
+    const wantFov = baseFov + (flyingCam ? MAX_FOV_ADD * clamp((Math.min(spd, 50) - 15) / 30, 0, 1) : 3 * clamp(spd / RUN_SPEED, 0, 1));
     fov += (wantFov - fov) * damp(2.5, dt);
     if (Math.abs(cam.fov - fov) > 0.01) { cam.fov = fov; cam.updateProjectionMatrix(); }
   }
@@ -834,6 +858,12 @@ export function createPlayer(): PlayerApi {
       curtain = new EdgeCurtain(c.scene);
       try { audio = new PlayerAudio(); } catch { audio = null; }
       c.focusOn = focusOn;
+      // teclado (PC): solo para saber si el giro viene de A/D/flechas (no consume nada ni previene nada)
+      if (typeof window !== 'undefined') {
+        window.addEventListener('keydown', (e) => { kbKeys.add(e.code); }, true);
+        window.addEventListener('keyup', (e) => { kbKeys.delete(e.code); }, true);
+        window.addEventListener('blur', () => kbKeys.clear());
+      }
       if (typeof location !== 'undefined' && location.search.includes('debug')) Object.assign(window as unknown as Record<string, unknown>, { __player: api, __playerCtx: c });
       pickStart();
       girlHolder.position.copy(pos);
@@ -889,7 +919,7 @@ export function createPlayer(): PlayerApi {
   };
   // diagnóstico (no forma parte del contrato)
   Object.defineProperty(api, 'debug', {
-    get: () => ({ landing: !!land, pitch, bank, camYaw, camPitch, camDist, camPitchAuto, grounded, anim: curAnim, fov, camPos: camPos.toArray(), girlVisible: girlHolder.visible, girlAlpha, avoidSide, climbAssist, sideL, sideR, needS }),
+    get: () => ({ landing: !!land, pitch, bank, camYaw, camPitch, camDist, camPitchAuto, grounded, anim: curAnim, fov, camPos: camPos.toArray(), girlVisible: girlHolder.visible, girlAlpha, baseFovNow: lastBaseFov, objs: { girl: girlHolder, eagle: eagleHolder }, tune, avoidSide, climbAssist, sideL, sideR, needS }),
   });
   return api;
 }
