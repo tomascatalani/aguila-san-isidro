@@ -48,6 +48,8 @@ export class MaquetaGround {
   private loader = new THREE.TextureLoader();
   private inflight = 0;
   private detail = detailTexture();
+  /** borde difuso del círculo cercano (xz de la cámara, radio, ancho): afuera manda el satélite. z = 0: sin borde. */
+  readonly fade = { value: new THREE.Vector4(0, 0, 0, 1) };
   private far: THREE.Mesh;
   private gm: GroundMeta;
   private hstep: number;
@@ -82,19 +84,33 @@ export class MaquetaGround {
 
   private makeMaterial(map: THREE.Texture | null): THREE.MeshStandardMaterial {
     const m = new THREE.MeshStandardMaterial({ map, color: map ? GROUND_TINT : new THREE.Color(this.gm.lot).multiply(new THREE.Color(GROUND_TINT)), vertexColors: true, roughness: 0.97, metalness: 0, envMapIntensity: 0.55 });
-    const detail = this.detail;
+    const detail = this.detail, fade = this.fade;
     m.onBeforeCompile = (sh) => {
       sh.uniforms.detailMap = { value: detail };
+      sh.uniforms.uFade = fade;
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vDetUv;')
         .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvDetUv = (modelMatrix * vec4(transformed, 1.0)).xz;');
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vDetUv;\nuniform sampler2D detailMap;')
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vDetUv;\nuniform sampler2D detailMap;\nuniform vec4 uFade;')
+        .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+          // borde del círculo cercano: tramado (sin transparencia ni orden) que deja ver el satélite de abajo
+          if (uFade.z > 0.0) {
+            float fd = (length(vDetUv - uFade.xy) - (uFade.z - uFade.w)) / uFade.w;
+            float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+            if (fd > ign) discard;
+          }`)
         .replace('#include <map_fragment>', `#include <map_fragment>
           // pasto: grano fino y nítido (a pie no tiene que verse una mancha); pisos: grano suave
           float green = clamp((diffuseColor.g - max(diffuseColor.r, diffuseColor.b)) * 9.0, 0.0, 1.0);
           float dFine = texture2D(detailMap, vDetUv / 1.3).r * 0.55 + texture2D(detailMap, vDetUv / 0.45 + 0.17).r * 0.45;
           float dSoft = texture2D(detailMap, vDetUv / 6.0).r;
           float dt = mix(dSoft, dFine, green);
-          diffuseColor.rgb *= mix(0.86 + 0.28 * dt, 0.62 + 0.76 * dt, green);`);
+          diffuseColor.rgb *= mix(0.86 + 0.28 * dt, 0.62 + 0.76 * dt, green);
+          // fondos de lote y jardines: manchas grandes de pasto más verde / más seco (no un plano liso)
+          float gg = max(diffuseColor.g, 1e-3);
+          float veg = smoothstep(0.2, 0.3, (diffuseColor.g - diffuseColor.b) / gg) * (1.0 - smoothstep(0.1, 0.2, (diffuseColor.r - diffuseColor.g) / gg));
+          float nb = texture2D(detailMap, vDetUv / 37.0).r * 0.6 + texture2D(detailMap, vDetUv / 97.0 + 0.31).r * 0.4;
+          vec3 lush = vec3(0.74, 1.04, 0.66), dry = vec3(1.08, 1.0, 0.9);
+          diffuseColor.rgb *= mix(vec3(1.0), mix(lush, dry, smoothstep(0.38, 0.62, nb)), veg);`);
     };
     m.customProgramCacheKey = () => 'maqueta-ground';
     return m;

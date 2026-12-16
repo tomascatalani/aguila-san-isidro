@@ -112,7 +112,10 @@ function polyArea(pts: P2[]) { let A = 0; for (let i = 0; i < pts.length; i++) {
  * y detalle cercano (ventanas, puertas, toldos, cercos; solo vértice).
  */
 export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: number) => number, mats: Materials, exclude: (x: number, z: number) => boolean, low = false) {
-  const walls = new Emit(new GeoBuf()), roofs = new Emit(new GeoBuf()), det = new Emit(new GeoBuf());
+  const walls = new Emit(new GeoBuf()), roofs = new Emit(new GeoBuf());
+  // detalle cercano en celdas de 125 m: se muestra solo alrededor de la cámara (miles de ventanas por chunk)
+  const DC = 125, detCells = new Map<string, { e: Emit; cx: number; cz: number }>();
+  let det: Emit = new Emit(new GeoBuf());
   const solids: BuiltBuilding[] = [];
   const WUV = PLAIN_WALL_UV, RUV = PLAIN_ROOF_UV;
   const cWall = new THREE.Color(), cRoof = new THREE.Color(), cTmp = new THREE.Color(), cTrim = new THREE.Color('#f4f2ec');
@@ -198,6 +201,11 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
     let pts: P2[] = []; for (let i = 0; i < n; i++) pts.push([raw[i * 2], raw[i * 2 + 1]]);
     let cx = 0, cz = 0; for (const p of pts) { cx += p[0]; cz += p[1]; } cx /= n; cz /= n;
     if (exclude(cx, cz)) continue;
+    {
+      const ix = Math.floor(cx / DC), iz = Math.floor(cz / DC), k = ix + '_' + iz;
+      let cell = detCells.get(k); if (!cell) detCells.set(k, (cell = { e: new Emit(new GeoBuf()), cx: (ix + 0.5) * DC, cz: (iz + 0.5) * DC }));
+      det = cell.e;
+    }
     const r1 = hash(cx, cz), r2 = hash(cz, cx), r3 = hash(cx * 1.7, cz * 0.3), r4 = hash(cz * 2.1 + 3, cx);
     const procFront = (flags & 2) !== 0 && n === 4;
     const annex = (flags & 4) !== 0;
@@ -408,8 +416,9 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
     solids.push({ ring: ring.flat(), top: yt, ridge });
   }
   const meshes: THREE.Mesh[] = [];
-  const add = (gb: GeoBuf, m: THREE.Material, near = false) => { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.castShadow = true; me.receiveShadow = true; if (near) me.userData.near = 1; meshes.push(me); } };
-  add(walls.b, mats.wallHouse); add(roofs.b, mats.roofTile); add(det.b, mats.detail, true);
+  const add = (gb: GeoBuf, m: THREE.Material, near = false, name = '') => { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.name = name; me.castShadow = true; me.receiveShadow = true; if (near) me.userData.near = 1; meshes.push(me); } };
+  add(walls.b, mats.wallHouse, false, 'paredes'); add(roofs.b, mats.roofTile, false, 'techos');
+  for (const cell of detCells.values()) { add(cell.e.b, mats.detail, true, 'detalle'); const me = meshes[meshes.length - 1]; if (me?.name === 'detalle' && me.userData.cx === undefined) { me.userData.cx = cell.cx; me.userData.cz = cell.cz; } }
   return { meshes, solids };
 }
 
@@ -474,7 +483,7 @@ export function buildRoads(roads: number[][], kinds: string[], ground: (x: numbe
     ribbon(MARKED.has(kind) ? marked : asph, pts, w, 0.24, ground, C.asph, 12);
   }
   const meshes: THREE.Mesh[] = [];
-  const add = (gb: GeoBuf, m: THREE.Material, order: number) => { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.receiveShadow = !low; me.renderOrder = order; meshes.push(me); } };
+  const add = (gb: GeoBuf, m: THREE.Material, order: number) => { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.name = 'calles'; me.receiveShadow = !low; me.renderOrder = order; meshes.push(me); } };
   if (low) {
     // un solo mesh: veredas primero, asfalto después
     const merged = new GeoBuf();
@@ -488,7 +497,7 @@ export function buildRoads(roads: number[][], kinds: string[], ground: (x: numbe
 
 /** Pasto de plazas/parques, canchas y piso de plazas secas (se muestran solo a baja altura).
  *  Borde con transición: una franja exterior de 2.5 m que se desvanece sobre el suelo (sin bordes duros). */
-export function buildGreens(polys: number[][], ground: (x: number, z: number) => number, mats: Materials, _low = false) {
+export function buildGreens(polys: number[][], ground: (x: number, z: number) => number, mats: Materials, _low = false, skip?: (x: number, z: number) => boolean) {
   const bufs = [0, 1].map(() => ({ pos: [] as number[], uv: [] as number[], col: [] as number[], idx: [] as number[] }));
   const tints = [[0.56, 0.62, 0.46], [0.48, 0.58, 0.42], [1, 1, 1]];
   const FEATHER = 5;
@@ -496,6 +505,8 @@ export function buildGreens(polys: number[][], ground: (x: number, z: number) =>
   const vary = (x: number, z: number) => 0.86 + 0.14 * (0.5 + 0.5 * Math.sin(x * 0.043 + Math.sin(z * 0.031) * 2.1) * Math.cos(z * 0.037 - x * 0.012));
   for (const p of polys) {
     const kind = p[0], ring = p.slice(1); const n = ring.length / 2; if (n < 3) continue;
+    // franja costera: sin polígono (manda el suelo maqueta con su textura y la cinta de arena)
+    if (skip) { let near = false; for (let i = 0; i < n && !near; i++) near = skip(ring[i * 2], ring[i * 2 + 1]); if (near) continue; }
     const gb = bufs[kind === 2 ? 1 : 0], tint = tints[kind] ?? tints[0];
     const contour: THREE.Vector2[] = []; for (let i = 0; i < n; i++) contour.push(new THREE.Vector2(ring[i * 2], ring[i * 2 + 1]));
     let area = 0; for (let i = 0; i < n; i++) { const a = contour[i], c = contour[(i + 1) % n]; area += a.x * c.y - c.x * a.y; }
