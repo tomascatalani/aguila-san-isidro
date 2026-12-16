@@ -48,7 +48,8 @@ function fakeWorld(scene: THREE.Scene): WorldApi {
     async init() {}, update() {},
     groundHeight: () => 0,
     surfaceHeight: (x, z) => (isBlocked(x, z) ? 10 : 0),
-    isBlocked, roads, landmarks: [],
+    isBlocked, roads,
+    landmarks: q.get('homes') ? [{ id: 'casa-tom', name: 'Casa de Tom', x: 200, z: -50 }, { id: 'casa-giuli', name: 'Casa de Giuli', x: -50, z: 200 }, { id: 'casa-barbara', name: 'Casa de Barbara', x: 0, z: -300 }] : [],
   };
 }
 
@@ -65,7 +66,7 @@ function fakePlayer(input: InputState): PlayerApi & { rig?: HumanoidRig; set(x: 
     },
     update(dt: number) {
       heading -= input.move.x * dt * 2;
-      speed = input.move.y * (mode === 'fly' ? 15 : input.sprint ? 5 : 2.2);
+      speed = input.move.y * (mode === 'fly' ? 15 : input.sprint ? 3.5 : 1.4);
       position.x += -Math.sin(heading) * speed * dt;
       position.z += -Math.cos(heading) * speed * dt;
       if (input.transform) { mode = mode === 'walk' ? 'fly' : 'walk'; input.transform = false; }
@@ -74,6 +75,7 @@ function fakePlayer(input: InputState): PlayerApi & { rig?: HumanoidRig; set(x: 
         api.rig.root.position.copy(position);
         api.rig.root.rotation.y = heading;
         api.rig.setAnim(mode === 'fly' ? 'fall' : speed > 3 ? 'run' : speed > 0.1 ? 'walk' : 'idle');
+        api.rig.setSpeed?.(Math.abs(speed));
         api.rig.update(dt);
       }
     },
@@ -113,7 +115,7 @@ async function main() {
 
   if (view === 'lineup') {
     const anim = (q.get('anim') ?? 'idle') as HumanoidAnim;
-    const ids = (q.get('ids') ?? 'nena,tom,barbara,almendrita').split(',');
+    const ids = (q.get('ids') ?? 'nena,tom,giuli,barbara').split(',');
     const rigs: HumanoidRig[] = [];
     for (const id of ids) rigs.push(id.startsWith('p') && /^p\d+$/.test(id) ? await buildFromLook(randomLook(+id.slice(1))) : await buildHumanoid(id));
     rigs.forEach((r, i) => {

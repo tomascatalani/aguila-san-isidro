@@ -1,8 +1,9 @@
-// Texturas de cara: foto real (public/faces/<id>.png, generada por scripts/faces) o cara dibujada.
-// Layout común (512x512, igual que el pipeline): ojos en y=215, separados 140 px; óvalo centrado (256,256) semiejes 172x246.
+// Texturas de cara tipo "figurita": la foto recortada de cejas a mentón (public/faces/<id>.png, generada por
+// scripts/faces) con borde limpio, o una carita dibujada si falta la foto.
+// Layout común 512x512 (igual que el pipeline): ojos en y=190, x=181 y 331 (150 px entre sí).
 import * as THREE from 'three';
 
-export const FACE = { size: 512, eyeY: 215, eyeDist: 140, cx: 256, cy: 256, a: 172, b: 246 };
+export const FACE = { size: 512, eyeY: 190, eyeL: 181, eyeR: 331, eyeDist: 150, chinY: 440, browY: 128, halfW: 150 };
 
 export interface FaceTex { texture: THREE.Texture; skin: THREE.Color | null; photo: boolean }
 
@@ -32,25 +33,43 @@ function toTexture(c: HTMLCanvasElement): THREE.Texture {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 4;
-  t.generateMipmaps = true;
-  t.minFilter = THREE.LinearMipmapLinearFilter;
   return t;
 }
 
-/** Mediana del color en mejillas y frente (solo píxeles opacos). */
+/** Mediana del color en mejillas (solo píxeles opacos). null si la foto es B/N o de color raro. */
 function sampleSkin(ctx: CanvasRenderingContext2D): THREE.Color | null {
-  const pts = [[FACE.cx - 85, 305], [FACE.cx + 85, 305], [FACE.cx, 150], [FACE.cx - 60, 255], [FACE.cx + 60, 255]];
+  const pts = [[FACE.eyeL - 5, 300], [FACE.eyeR + 5, 300], [256 - 45, 255], [256 + 45, 255]];
   const rs: number[] = [], gs: number[] = [], bs: number[] = [];
   for (const [x, y] of pts) {
-    const d = ctx.getImageData(x - 12, y - 12, 24, 24).data;
+    const d = ctx.getImageData(x - 14, y - 14, 28, 28).data;
     for (let i = 0; i < d.length; i += 4) {
-      if (d[i + 3] < 230) continue;
+      if (d[i + 3] < 240) continue;
       rs.push(d[i]); gs.push(d[i + 1]); bs.push(d[i + 2]);
     }
   }
-  if (rs.length < 50) return null;
+  if (rs.length < 80) return null;
   const med = (a: number[]) => a.sort((p, q) => p - q)[a.length >> 1];
-  return new THREE.Color().setRGB(med(rs) / 255, med(gs) / 255, med(bs) / 255, THREE.SRGBColorSpace);
+  const c = new THREE.Color().setRGB(med(rs) / 255, med(gs) / 255, med(bs) / 255, THREE.SRGBColorSpace);
+  const hsl = c.getHSL({ h: 0, s: 0, l: 0 });
+  if (hsl.s < 0.12 || hsl.h > 0.15) return null;
+  return c;
+}
+
+/** Borde de "figurita": silueta dilatada en `color` detrás de la imagen. */
+function withOutline(img: CanvasImageSource, px: number, color: string): HTMLCanvasElement {
+  const [sil, sctx] = canvas();
+  sctx.drawImage(img, 0, 0, FACE.size, FACE.size);
+  sctx.globalCompositeOperation = 'source-in';
+  sctx.fillStyle = color;
+  sctx.fillRect(0, 0, FACE.size, FACE.size);
+  const [out, octx] = canvas();
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    octx.drawImage(sil, Math.cos(a) * px, Math.sin(a) * px);
+  }
+  octx.drawImage(sil, 0, 0);
+  octx.drawImage(img, 0, 0, FACE.size, FACE.size);
+  return out;
 }
 
 export async function loadFace(id: string, skinHex: string, usePhoto: boolean, seed = 0): Promise<FaceTex> {
@@ -60,18 +79,7 @@ export async function loadFace(id: string, skinHex: string, usePhoto: boolean, s
       const [c, ctx] = canvas();
       ctx.drawImage(img, 0, 0, FACE.size, FACE.size);
       const skin = sampleSkin(ctx);
-      // suavizar aún más el borde del óvalo para que se funda con el color de piel de la cabeza
-      ctx.globalCompositeOperation = 'destination-in';
-      const g = ctx.createRadialGradient(0, 0, 0.82, 0, 0, 1);
-      g.addColorStop(0, 'rgba(0,0,0,1)');
-      g.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.save();
-      ctx.translate(FACE.cx, FACE.cy);
-      ctx.scale(FACE.a, FACE.b);
-      ctx.fillStyle = g;
-      ctx.fillRect(-1.2, -1.2, 2.4, 2.4);
-      ctx.restore();
-      return { texture: toTexture(c), skin, photo: true };
+      return { texture: toTexture(withOutline(c, 5, '#fff6e8')), skin, photo: true };
     }
   }
   return { texture: drawnFace(skinHex, seed), skin: null, photo: false };
@@ -79,113 +87,46 @@ export async function loadFace(id: string, skinHex: string, usePhoto: boolean, s
 
 const drawnCache = new Map<string, THREE.Texture>();
 
-/** Cara dibujada simpática (ojos, cejas, mejillas, sonrisa) sobre fondo transparente. */
+/** Carita dibujada simpática sobre fondo transparente (ojos, cejas, cachetes, sonrisa). Sin sombras oscuras. */
 export function drawnFace(skinHex: string, seed = 0): THREE.Texture {
   const variant = seed % 4;
   const key = `${skinHex}-${variant}`;
   const hit = drawnCache.get(key);
   if (hit) return hit;
   const [c, ctx] = canvas();
-  const ex = FACE.eyeDist / 2, ey = FACE.eyeY + 10;
-  const skin = new THREE.Color(skinHex);
-  const dark = skin.clone().multiplyScalar(0.55).getStyle();
-  // sombra suave de la nariz
-  ctx.fillStyle = dark;
-  ctx.globalAlpha = 0.25;
-  ctx.beginPath();
-  ctx.ellipse(FACE.cx, 300, 16, 10, 0, 0, Math.PI * 2);
-  ctx.fill();
-  // mejillas
+  const ey = FACE.eyeY + 20;
+  const browCol = new THREE.Color(skinHex).multiplyScalar(0.35).getStyle();
   for (const s of [-1, 1]) {
-    const g = ctx.createRadialGradient(FACE.cx + s * 105, 320, 0, FACE.cx + s * 105, 320, 42);
-    g.addColorStop(0, 'rgba(255,110,120,0.55)');
-    g.addColorStop(1, 'rgba(255,110,120,0)');
-    ctx.globalAlpha = 1;
+    const cx = 256 + s * 112, cy = 318;
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, 46);
+    g.addColorStop(0, 'rgba(255,120,130,0.5)');
+    g.addColorStop(1, 'rgba(255,120,130,0)');
     ctx.fillStyle = g;
-    ctx.fillRect(FACE.cx + s * 105 - 45, 275, 90, 90);
+    ctx.fillRect(cx - 50, cy - 50, 100, 100);
   }
-  ctx.globalAlpha = 1;
-  // ojos
   const irisCols = ['#5b3a1e', '#2f6f9f', '#3d6b35', '#6b4a2b'];
-  for (const s of [-1, 1]) {
-    const x = FACE.cx + s * ex;
+  for (const x of [FACE.eyeL, FACE.eyeR]) {
     ctx.fillStyle = '#fff';
-    ctx.beginPath();
-    ctx.ellipse(x, ey, 38, 34, 0, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.beginPath(); ctx.ellipse(x, ey, 40, 42, 0, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = irisCols[variant];
-    ctx.beginPath();
-    ctx.arc(x + s * 2, ey + 4, 25, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#111';
-    ctx.beginPath();
-    ctx.arc(x + s * 2, ey + 4, 12, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.beginPath(); ctx.arc(x, ey + 6, 28, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#141414';
+    ctx.beginPath(); ctx.arc(x, ey + 6, 14, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#fff';
-    ctx.beginPath();
-    ctx.arc(x + s * 2 - 8, ey - 5, 7, 0, Math.PI * 2);
-    ctx.fill();
-    // párpado/pestañas
-    ctx.strokeStyle = '#2a1a12';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.ellipse(x, ey, 39, 35, 0, Math.PI * 1.1, Math.PI * 1.9);
-    ctx.stroke();
-    // cejas
-    ctx.lineWidth = 9;
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = '#3a2418';
-    ctx.beginPath();
-    ctx.moveTo(x - 32, ey - 54 + (variant === 2 ? 4 : 0));
-    ctx.quadraticCurveTo(x, ey - 72, x + 32, ey - 56);
-    ctx.stroke();
+    ctx.beginPath(); ctx.arc(x - 9, ey - 4, 8, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + 10, ey + 14, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.lineWidth = 10; ctx.lineCap = 'round'; ctx.strokeStyle = browCol;
+    ctx.beginPath(); ctx.moveTo(x - 30, ey - 62); ctx.quadraticCurveTo(x, ey - 76, x + 30, ey - 62); ctx.stroke();
   }
-  // sonrisa
-  ctx.fillStyle = '#8c1d2b';
+  ctx.fillStyle = '#9b2335';
   ctx.beginPath();
-  ctx.moveTo(FACE.cx - 58, 352);
-  ctx.quadraticCurveTo(FACE.cx, 352 + 18, FACE.cx + 58, 352);
-  ctx.quadraticCurveTo(FACE.cx, 352 + 72, FACE.cx - 58, 352);
+  ctx.moveTo(256 - 56, 350);
+  ctx.quadraticCurveTo(256, 362, 256 + 56, 350);
+  ctx.quadraticCurveTo(256, 425, 256 - 56, 350);
   ctx.fill();
-  ctx.fillStyle = '#fff';
-  ctx.beginPath();
-  ctx.moveTo(FACE.cx - 50, 356);
-  ctx.quadraticCurveTo(FACE.cx, 371, FACE.cx + 50, 356);
-  ctx.lineTo(FACE.cx + 44, 366);
-  ctx.quadraticCurveTo(FACE.cx, 378, FACE.cx - 44, 366);
-  ctx.fill();
-  ctx.fillStyle = '#e8687a';
-  ctx.beginPath();
-  ctx.ellipse(FACE.cx, 392, 22, 9, 0, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.fillStyle = '#ff8fa3';
+  ctx.beginPath(); ctx.ellipse(256, 385, 24, 11, 0, 0, Math.PI * 2); ctx.fill();
   const t = toTexture(c);
   drawnCache.set(key, t);
-  return t;
-}
-
-/** Cartelito "Hola, soy X" para el pecho (cuando todavía no hay foto real). */
-export function nameBadge(name: string): THREE.Texture {
-  const c = document.createElement('canvas');
-  c.width = 256; c.height = 160;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#d6336c';
-  ctx.beginPath();
-  ctx.roundRect(4, 4, 248, 152, 22);
-  ctx.fill();
-  ctx.fillStyle = '#fff';
-  ctx.font = 'bold 34px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('HOLA, SOY', 128, 46);
-  ctx.beginPath();
-  ctx.roundRect(16, 60, 224, 86, 12);
-  ctx.fill();
-  ctx.fillStyle = '#1a1a1a';
-  let size = 60;
-  ctx.font = `bold ${size}px "Comic Sans MS", "Chalkboard SE", system-ui, sans-serif`;
-  while (ctx.measureText(name).width > 210 && size > 20) ctx.font = `bold ${(size -= 4)}px "Comic Sans MS", system-ui, sans-serif`;
-  ctx.textBaseline = 'middle';
-  ctx.fillText(name, 128, 104);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }

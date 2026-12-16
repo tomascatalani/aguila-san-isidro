@@ -5,8 +5,8 @@ Para cada personaje:
   1. detecta caras y puntos (MediaPipe FaceLandmarker; si no está instalado, Haar cascades de OpenCV),
   2. elige la mejor (grande, nítida, frontal, buena confianza),
   3. la alinea por los ojos (ojos horizontales y a distancia fija),
-  4. corrige color (balance de blancos suave + niveles + contraste local suave),
-  5. recorta en óvalo con borde suave y guarda PNG RGBA.
+  4. corrige color y aplica un filtro caricatura suave,
+  5. recorta la cara tipo "figurita" (de las cejas al mentón, sin pelo ni fondo) y guarda PNG RGBA.
 
 Uso:  python3 scripts/faces/procesar_caras.py [--ids tom barbara] [--input fotos-originales] [--output public/faces]
 Ver scripts/faces/README.md.
@@ -38,11 +38,9 @@ EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
 # Geometría de salida (el juego asume este layout: ver src/characters/face.ts)
 SIZE = 512
-EYE_DIST = 140          # distancia entre centros de ojos, px
-EYE_Y = 215             # altura de la línea de ojos, px
-OVAL_CX, OVAL_CY = 256, 256
-OVAL_A, OVAL_B = 172, 246  # semiejes del óvalo
-FEATHER = 14            # px de borde suave
+EYE_DIST = 150          # distancia entre centros de ojos, px (ojos en x=181 y 331)
+EYE_Y = 190             # altura de la línea de ojos, px
+MIN_SCORE = 0.35        # debajo de esto se avisa que la foto es mala
 
 
 # ---------------------------------------------------------------- detección
@@ -60,6 +58,9 @@ def fetch(url: str, dest: Path) -> Path:
 EYE_A = [33, 133, 159, 145, 160, 144, 158, 153]      # ojo a la izquierda de la imagen
 EYE_B = [362, 263, 386, 374, 385, 380, 387, 373]     # ojo a la derecha de la imagen
 NOSE, MOUTH_L, MOUTH_R = 1, 61, 291
+FACE_OVAL = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176,
+             149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
+BROWS = [70, 63, 105, 66, 107, 336, 296, 334, 293, 300, 46, 53, 52, 65, 55, 285, 295, 282, 283, 276]
 
 
 class Detector:
@@ -97,7 +98,7 @@ class Detector:
                 R = np.array(res.facial_transformation_matrixes[i])[:3, :3]
                 yaw = math.degrees(math.atan2(R[0, 2], R[2, 2]))
                 pitch = math.degrees(math.asin(-max(-1, min(1, R[1, 2]))))
-            out.append(dict(box=(x0, y0, x1 - x0, y1 - y0), le=tuple(a), re=tuple(b), nose=tuple(P[NOSE]),
+            out.append(dict(lm=P, box=(x0, y0, x1 - x0, y1 - y0), le=tuple(a), re=tuple(b), nose=tuple(P[NOSE]),
                             ml=tuple(P[MOUTH_L]), mr=tuple(P[MOUTH_R]), conf=0.95, yaw=yaw, pitch=pitch))
         return out
 
@@ -122,6 +123,7 @@ class Detector:
                         f["box"] = (bx / 2 + x, by / 2 + y, bw / 2, bh / 2)
                         for k in ("le", "re", "nose", "ml", "mr"):
                             f[k] = tr(f[k])
+                        f["lm"] = f["lm"] / 2 + np.array([x, y])
                     return faces
             return []
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -166,7 +168,7 @@ def score_face(img: np.ndarray, f: dict) -> dict:
 
 
 # ---------------------------------------------------------------- alineación y color
-def align(img: np.ndarray, f: dict) -> np.ndarray:
+def align_matrix(f: dict) -> np.ndarray:
     le, re = np.array(f["le"], float), np.array(f["re"], float)
     mid = (le + re) / 2
     ang = math.degrees(math.atan2(re[1] - le[1], re[0] - le[0]))
@@ -174,41 +176,62 @@ def align(img: np.ndarray, f: dict) -> np.ndarray:
     M = cv2.getRotationMatrix2D((float(mid[0]), float(mid[1])), ang, scale)
     M[0, 2] += SIZE / 2 - mid[0]
     M[1, 2] += EYE_Y - mid[1]
-    return cv2.warpAffine(img, M, (SIZE, SIZE), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    return M
 
 
-def oval_mask() -> np.ndarray:
-    yy, xx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
-    # distancia normalizada al borde del óvalo, en px aprox.
-    r = np.sqrt(((xx - OVAL_CX) / OVAL_A) ** 2 + ((yy - OVAL_CY) / OVAL_B) ** 2)
-    d = (1.0 - r) * min(OVAL_A, OVAL_B)
-    return np.clip(d / FEATHER, 0, 1)
+def face_mask(f: dict, M: np.ndarray) -> np.ndarray:
+    """Recorte tipo "figurita": contorno real de la cara, de las cejas al mentón (sin pelo, cuello ni fondo)."""
+    m = np.zeros((SIZE, SIZE), np.float32)
+    if "lm" in f:
+        P = np.c_[f["lm"], np.ones(len(f["lm"]))] @ M.T
+        oval = P[FACE_OVAL].astype(np.float32)
+        cv2.fillPoly(m, [np.round(oval).astype(np.int32)], 1.0)
+        brow_top = P[BROWS][:, 1].min()
+        cx = P[FACE_OVAL][:, 0].mean()
+        hw = (P[FACE_OVAL][:, 0].max() - P[FACE_OVAL][:, 0].min()) / 2
+        yy, xx = np.mgrid[0:SIZE, 0:SIZE].astype(np.float32)
+        # corte superior en cúpula apenas por encima de las cejas
+        cut = brow_top - 0.05 * EYE_DIST - 0.3 * EYE_DIST * np.clip(1 - ((xx - cx) / hw) ** 2, 0, 1)
+        m[yy < cut] = 0
+        # achicar un poco los costados (sienes con pelo, orejas)
+        m = cv2.erode(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+    else:  # Haar: óvalo aproximado
+        cv2.ellipse(m, (SIZE // 2, EYE_Y + 70), (150, 190), 0, 0, 360, 1.0, -1)
+        m[: EYE_Y - 60] = 0
+    # borde limpio: suavizar la forma y volver a umbralizar, después 1.5 px de antialias
+    m = cv2.GaussianBlur(m, (0, 0), 6)
+    m = (m > 0.5).astype(np.float32)
+    return cv2.GaussianBlur(m, (0, 0), 1.2)
 
 
 def color_correct(face: np.ndarray, mask: np.ndarray) -> np.ndarray:
     m = mask > 0.9
     f = face.astype(np.float32)
-    # 1) balance de blancos gray-world, al 50% (la piel no es gris: solo corregimos dominantes fuertes)
     means = np.array([f[..., c][m].mean() for c in range(3)])
     gain = means.mean() / np.maximum(means, 1)
-    gain = 1 + (gain - 1) * 0.5
+    gain = 1 + (gain - 1) * 0.4
     f = f * gain
-    # 2) niveles por percentiles dentro de la cara
     lo, hi = np.percentile(f[m], 1), np.percentile(f[m], 99.5)
     if hi - lo > 40:
         f = (f - lo) * (245.0 / (hi - lo)) + 5
-    f = np.clip(f, 0, 255).astype(np.uint8)
-    # 3) contraste local suave (CLAHE en L) mezclado al 40%
-    lab = cv2.cvtColor(f, cv2.COLOR_BGR2LAB)
-    L = lab[..., 0]
-    L2 = cv2.createCLAHE(clipLimit=1.6, tileGridSize=(4, 4)).apply(L)
-    lab[..., 0] = cv2.addWeighted(L, 0.75, L2, 0.25, 0)
-    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+    return np.clip(f, 0, 255).astype(np.uint8)
+
+
+def cartoon(face: np.ndarray) -> np.ndarray:
+    """Filtro caricatura suave: alisa la piel conservando bordes + posterizado leve + un poco más de color."""
+    sm = cv2.bilateralFilter(face, 9, 40, 9)
+    sm = cv2.bilateralFilter(sm, 9, 30, 9)
+    q = (np.round(sm.astype(np.float32) / 20) * 20).clip(0, 255)
+    out = sm.astype(np.float32) * 0.7 + q * 0.3
+    hsv = cv2.cvtColor(np.clip(out, 0, 255).astype(np.uint8), cv2.COLOR_BGR2HSV).astype(np.float32)
+    hsv[..., 1] *= 1.12
+    hsv[..., 2] = hsv[..., 2] * 1.04 + 4
+    return cv2.cvtColor(np.clip(hsv, 0, 255).astype(np.uint8), cv2.COLOR_HSV2BGR)
 
 
 def skin_color(face: np.ndarray) -> list[int]:
     """Color de piel medio en mejillas (para debug / metadata)."""
-    pts = [(256 - 85, 300), (256 + 85, 300), (256, 170)]
+    pts = [(176, 300), (336, 300), (211, 255), (301, 255)]
     px = np.concatenate([face[y - 15:y + 15, x - 15:x + 15].reshape(-1, 3) for x, y in pts])
     b, g, r = np.median(px, axis=0)
     return [int(r), int(g), int(b)]
@@ -226,10 +249,23 @@ def load(path: Path) -> np.ndarray | None:
     return img
 
 
-def process_id(det: Detector, folder: Path, out_dir: Path, preview: Path | None) -> dict | None:
+def numbered_preview(img: np.ndarray, faces: list[dict], path: Path) -> None:
+    vis = img.copy()
+    for i, f in enumerate(faces, 1):
+        x, y, w, h = [int(v) for v in f["box"]]
+        cv2.rectangle(vis, (x, y), (x + w, y + h), (0, 220, 255), 3)
+        cv2.putText(vis, str(i), (x, max(30, y - 8)), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (0, 0, 0), 6)
+        cv2.putText(vis, str(i), (x, max(30, y - 8)), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (0, 220, 255), 3)
+    cv2.imwrite(str(path), vis)
+
+
+def process_id(det: Detector, folder: Path, out_dir: Path, preview: Path | None,
+               only_photo: str | None = None, face_n: int | None = None) -> dict | None:
     cands = []
     for p in sorted(folder.iterdir()):
         if p.suffix.lower() not in EXTS:
+            continue
+        if only_photo and p.name != only_photo:
             continue
         img = load(p)
         if img is None:
@@ -239,18 +275,39 @@ def process_id(det: Detector, folder: Path, out_dir: Path, preview: Path | None)
         if not faces:
             print(f"  - {p.name}: sin cara")
             continue
-        # en cada foto nos quedamos con la cara más grande (la persona protagonista)
-        f = max(faces, key=lambda f: f["box"][2] * f["box"][3])
+        faces.sort(key=lambda f: f["box"][0])  # numeradas de izquierda a derecha
+        if len(faces) > 1:
+            msg = f"  - {p.name}: {len(faces)} caras"
+            if preview:
+                preview.mkdir(parents=True, exist_ok=True)
+                pv = preview / f"{folder.name}-{p.stem}-caras.jpg"
+                numbered_preview(img, faces, pv)
+                msg += f" (ver números en {pv})"
+            print(msg)
+        if face_n is not None:
+            if face_n < 1 or face_n > len(faces):
+                print(f"  - {p.name}: no tiene cara {face_n}")
+                continue
+            f = faces[face_n - 1]
+        else:
+            f = max(faces, key=lambda f: f["box"][2] * f["box"][3])  # la más grande
         s = score_face(img, f)
-        print(f"  - {p.name}: puntaje {s['total']:.3f} (frontal {s['frontal']:.2f}, ojos {s['eye_px']:.0f}px, nitidez {s['sharp']:.0f}, conf {s['conf']:.2f})")
+        print(f"  - {p.name}: puntaje {s['total']:.3f} (frontal {s['frontal']:.2f}, ojos {s['eye_px']:.0f}px, nitidez {s['sharp']:.0f})")
         cands.append((s["total"], p, img, f, s))
     if not cands:
         return None
     cands.sort(key=lambda c: -c[0])
     _, p, img, f, s = cands[0]
-    face = align(img, f)
-    mask = oval_mask()
-    face = color_correct(face, mask)
+    if s["total"] < MIN_SCORE:
+        print(f"  !! ATENCIÓN: la mejor foto tiene calidad baja ({s['total']:.2f} < {MIN_SCORE}). "
+              "Conviene agregar una foto de frente, con buena luz y la cara grande.")
+    M = align_matrix(f)
+    face = cv2.warpAffine(img, M, (SIZE, SIZE), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    mask = face_mask(f, M)
+    face = cartoon(color_correct(face, mask))
+    hsv = cv2.cvtColor(face, cv2.COLOR_BGR2HSV)
+    if hsv[..., 1][mask > 0.9].mean() < 30:
+        print("  !! foto en blanco y negro / poco color: el juego usará la piel de src/characters/styles.ts")
     rgba = cv2.cvtColor(face, cv2.COLOR_BGR2BGRA)
     rgba[..., 3] = (mask * 255).astype(np.uint8)
     out = out_dir / f"{folder.name}.png"
@@ -271,17 +328,19 @@ def main() -> None:
     ap.add_argument("--output", default=str(ROOT / "public" / "faces"))
     ap.add_argument("--ids", nargs="*", help="solo estos personajes (default: todas las subcarpetas)")
     ap.add_argument("--preview", help="carpeta donde dejar previews JPG (opcional, no subir)")
+    ap.add_argument("--foto", help="usar solo esta foto (nombre de archivo dentro de la carpeta del personaje)")
+    ap.add_argument("--cara", type=int, help="en fotos con varias personas, usar la cara N (numeradas de izquierda a derecha; ver --preview)")
     a = ap.parse_args()
     inp, out = Path(a.input), Path(a.output)
     if not inp.is_dir():
-        sys.exit(f"No existe {inp}. Creá {inp}/<id>/ con fotos (ids: nena, tom, barbara, almendrita).")
+        sys.exit(f"No existe {inp}. Creá {inp}/<id>/ con fotos (ids: nena, tom, barbara, giuli).")
     out.mkdir(parents=True, exist_ok=True)
     det = Detector()
     folders = [d for d in sorted(inp.iterdir()) if d.is_dir() and (not a.ids or d.name in a.ids)]
     summary = {}
     for d in folders:
         print(f"[{d.name}]")
-        r = process_id(det, d, out, Path(a.preview) if a.preview else None)
+        r = process_id(det, d, out, Path(a.preview) if a.preview else None, a.foto, a.cara)
         if r is None:
             print("  !! ninguna cara utilizable; el juego va a usar la cara dibujada")
         else:
