@@ -7,7 +7,7 @@ export const CSS = /* css */ `
 .ag-ui *{box-sizing:border-box}
 .ag-layer{position:absolute;inset:0;pointer-events:auto;touch-action:none;cursor:grab}
 .ag-ui.ag-locked .ag-layer{cursor:none}
-.ag-hud{position:absolute;inset:0;pointer-events:none;transition:opacity .4s}
+.ag-hud{position:absolute;inset:0;pointer-events:none;transition:opacity .4s;z-index:0;isolation:isolate}
 .ag-ui.ag-menu .ag-hud{opacity:0}
 .ag-ui.ag-menu .ag-layer{pointer-events:none}
 
@@ -106,7 +106,7 @@ export const CSS = /* css */ `
 .ag-face.ag-face-emoji{border-color:transparent;background:none;box-shadow:none;font-size:.8em}
 .ag-face-sm{width:30px;height:30px;border-width:2px}
 /* Lista completa: hoja centrada; se cierra tocando afuera */
-.ag-msheet{position:absolute;inset:0;z-index:5;display:none;align-items:center;justify-content:center;pointer-events:auto;touch-action:none;
+.ag-msheet{position:absolute;inset:0;z-index:7;display:none;align-items:center;justify-content:center;pointer-events:auto;touch-action:none;
   background:rgba(27,42,74,.45);padding:calc(var(--sat) + 12px) calc(var(--sar) + 12px) calc(var(--sab) + 12px) calc(var(--sal) + 12px)}
 .ag-msheet.ag-show{display:flex}
 .ag-msheet-panel{position:relative;width:min(460px,100%);max-height:100%;overflow:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;overscroll-behavior:contain;
@@ -127,7 +127,7 @@ export const CSS = /* css */ `
 .ag-phone .ag-msheet li .ag-micon{font-size:24px}
 
 /* ---------- Cartel "girá el teléfono" ---------- */
-.ag-rotate{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:24px;pointer-events:auto;touch-action:none;
+.ag-rotate{position:absolute;inset:0;z-index:20;display:none;flex-direction:column;align-items:center;justify-content:center;gap:24px;pointer-events:auto;touch-action:none;
   background:linear-gradient(#4fb3ff,#a5dcff);color:#fff;text-align:center;padding:24px}
 .ag-blocked:not(.ag-menu) .ag-rotate{display:flex}
 .ag-rotate-phone{font-size:110px;line-height:1;animation:ag-turn 2.2s ease-in-out infinite}
@@ -295,9 +295,18 @@ export const CSS = /* css */ `
 .ag-touch.ag-portrait .ag-look-hint{bottom:auto;top:38%}
 .ag-ui.ag-touch.ag-portrait{--cw:max(150px,min(300px,calc(100vw - 2 * (var(--mm) + 70px))))}
 /* Cartel "girá el teléfono": botón de salida */
-.ag-rotate-stay{margin-top:10px;border:5px solid #fff;border-radius:999px;padding:10px 26px;background:#2fb344;color:#fff;font:inherit;font-size:34px;font-weight:900;
-  box-shadow:0 6px 0 #1b7a2c;cursor:pointer;touch-action:manipulation;display:flex;align-items:center;gap:10px}
-.ag-rotate-stay small{font-size:15px;font-weight:800}
+.ag-rotate-stay{position:absolute;left:50%;bottom:calc(var(--sab) + 18px);transform:translateX(-50%);overflow:hidden;
+  border:1px solid rgba(255,255,255,.5);border-radius:999px;padding:6px 14px;background:rgba(27,42,74,.25);color:rgba(255,255,255,.85);
+  font:inherit;font-size:12px;font-weight:700;cursor:pointer;touch-action:none;-webkit-user-select:none;user-select:none}
+.ag-rotate-stay::before{content:"";position:absolute;inset:0;background:rgba(255,255,255,.35);transform-origin:left;transform:scaleX(var(--p,0))}
+.ag-rotate-stay span{position:relative}
+/* Toque largo: anillo de progreso alrededor de ⭐ y 🔊 */
+.ag-sound,.ag-missions-toggle{position:relative}
+.ag-sound.ag-holding::after,.ag-missions-toggle.ag-holding::after{content:"";position:absolute;inset:-7px;border-radius:999px;pointer-events:none;
+  background:conic-gradient(#ffd43b calc(var(--p,0) * 1turn),rgba(255,255,255,.25) 0);
+  -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 4px));mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 4px))}
+.ag-missions-toggle.ag-holding::after{border-radius:999px;-webkit-mask:none;mask:none;inset:auto 6px -7px 6px;height:5px;
+  background:linear-gradient(90deg,#ffd43b calc(var(--p,0) * 100%),rgba(255,255,255,.4) 0)}
 
 /* Tutorial sin texto: mano animada */
 .ag-tuto{position:absolute;z-index:4;width:0;height:0;pointer-events:none;display:none}
