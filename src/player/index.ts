@@ -12,7 +12,8 @@ import { PlayerAudio } from './audio';
 // ---------- parámetros de sensación ----------
 const GIRL_H = CHARACTERS.find((c) => c.id === 'nena')?.heightM ?? 1.05;
 const WALK_SPEED = 2.6;      // m/s
-const RUN_SPEED = 6.0;       // m/s (sprint)
+const RUN_SPEED = 6.0;       // m/s (botón Correr)
+const JOY_RUN = 5.0;         // m/s (joystick a fondo)
 const GROUND_ACCEL = 16;
 const AIR_ACCEL = 6;
 const GRAVITY = 18;
@@ -24,7 +25,7 @@ const FLY_CRUISE = 15;       // m/s
 const FLY_MIN = 7;
 const FLY_MAX = 48;
 const FLY_CEIL = 600;        // m
-const FLY_CLEAR = 2.5;       // m sobre la superficie
+const FLY_CLEAR = 6;         // m sobre la superficie (copas de árboles incluidas)
 const TURN_RATE = 1.15;      // rad/s por rad de alabeo
 const MAX_BANK = 0.95;
 const EAGLE_R = 2.0;         // radio de "no tocar paredes"
@@ -89,6 +90,7 @@ export function createPlayer(): PlayerApi {
   const camPos = new THREE.Vector3();
   let camInit = false;
   let glideSign = 1;
+  let focusReq: { x: number; z: number; t: number } | null = null;
   let ctrlYaw = 0, stickIdle = 1, followRamp = 0, camYawAuto = 0, whiskerT = 0, girlAlpha = 1;
   let girlMats: THREE.Material[] = [];
   let fov = BASE_FOV;
@@ -170,27 +172,51 @@ export function createPlayer(): PlayerApi {
 
   // ---------- inicio: Plaza Mitre mirando a la Catedral ----------
   function pickStart() {
-    let sx = -28, sz = -28; // ~40 m al NO de la Catedral (origen)
+    // Centro de Plaza Mitre, lugar libre (≥8 m despejados), a 60–100 m de la Catedral, mirándola.
+    let sx = -50, sz = -50;
     let look = { x: 0, z: 0 };
     try {
       const lms = W().landmarks ?? [];
-      const plaza = lms.find((l) => /mitre/i.test(l.id + ' ' + l.name));
-      const cat = lms.find((l) => /catedral/i.test(l.id + ' ' + l.name));
+      const plaza = lms.find((l) => l.id === 'plaza-mitre') ?? lms.find((l) => /plaza/i.test(l.id + ' ' + l.name));
+      const cat = lms.find((l) => l.id === 'catedral') ?? lms.find((l) => /catedral/i.test(l.id + ' ' + l.name));
       if (cat) look = { x: cat.x, z: cat.z };
-      if (plaza && Math.hypot(plaza.x - look.x, plaza.z - look.z) < 400) {
-        const dx = plaza.x - look.x, dz = plaza.z - look.z, d = Math.hypot(dx, dz) || 1;
-        const r = Math.min(40, d);
-        sx = look.x + (dx / d) * r; sz = look.z + (dz / d) * r;
-      }
+      if (plaza) { sx = plaza.x; sz = plaza.z; }
+      else if (cat) { sx = cat.x - 55; sz = cat.z - 55; }
     } catch { /* */ }
-    if (blockedAt(sx, sz, ground(sx, sz), 1)) {
+    const distOk = (x: number, z: number) => { const d = Math.hypot(x - look.x, z - look.z); return d >= 60 && d <= 100; };
+    // empujar el centro a la franja 60–100 m si hace falta
+    {
+      const dx = sx - look.x, dz = sz - look.z, d = Math.hypot(dx, dz) || 1;
+      const r = clamp(d, 70, 90);
+      sx = look.x + (dx / d) * r; sz = look.z + (dz / d) * r;
+    }
+    const clear8 = (x: number, z: number) => {
+      if (isBlk(x, z)) return false;
+      for (let r = 3; r <= 8; r += 2.5) for (let j = 0; j < 8; j++) { const a = (j / 8) * TAU; if (isBlk(x + Math.cos(a) * r, z + Math.sin(a) * r)) return false; }
+      return true;
+    };
+    let found = clear8(sx, sz) && distOk(sx, sz);
+    for (let r = 2; r <= 60 && !found; r += 2) {
+      const n = Math.max(6, Math.round((TAU * r) / 2));
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * TAU, x = sx + Math.cos(a) * r, z = sz + Math.sin(a) * r;
+        if (distOk(x, z) && clear8(x, z)) { sx = x; sz = z; found = true; break; }
+      }
+    }
+    if (!found && blockedAt(sx, sz, ground(sx, sz), 1)) {
       const f = findFreeGround(sx, sz, 150, 1.2);
       if (f) { sx = f.x; sz = f.z; }
     }
     pos.set(sx, ground(sx, sz), sz);
     facing = Math.atan2(look.x - sx, -(look.z - sz));
-    camYaw = facing;
-    camPitch = 0.25;
+    camYaw = facing; ctrlYaw = facing;
+    camPitch = -0.34; // desde abajo: entra la aguja entera de la Catedral
+  }
+
+  /** ctx.focusOn: encuadrar suavemente un punto junto con la nena durante unos segundos */
+  function focusOn(x: number, z: number, seconds = 3) {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+    focusReq = { x, z, t: clamp(num(seconds) || 3, 0.5, 15) };
   }
 
   // ---------- transformación ----------
@@ -306,7 +332,7 @@ export function createPlayer(): PlayerApi {
         mode = 'fly';
         girlHolder.visible = false;
         eagleHolder.scale.setScalar(1);
-        takeoffT = 1.6;
+        takeoffT = 0.001;
         flySpeed = 12;
         pitch = 0.45;
         lookIdle = Math.max(lookIdle, 1.2); // la cámara vuelve atrás del águila enseguida
@@ -396,11 +422,27 @@ export function createPlayer(): PlayerApi {
         const m = Math.min(1, Math.hypot(wx, wz));
         if (bX && !bZ) { wz = (Math.abs(wz) > 0.08 ? Math.sign(wz) : glideSign) * m; wx = 0; glideSign = Math.sign(wz); }
         else if (bZ && !bX) { wx = (Math.abs(wx) > 0.08 ? Math.sign(wx) : glideSign) * m; wz = 0; glideSign = Math.sign(wx); }
+        else {
+          // pared en diagonal o de frente: buscar el giro más chico que quede libre (prefiriendo el lado de antes)
+          const a0 = Math.atan2(wx, -wz);
+          for (const da of [0.45, 0.8, 1.15, 1.45]) {
+            let hit = false;
+            for (const sg of [glideSign, -glideSign]) {
+              const a = a0 + sg * da, ux = Math.sin(a), uz = -Math.cos(a);
+              if (!blockedAt(pos.x + ux * L, pos.z + uz * L, pos.y)) { wx = ux * m; wz = uz * m; glideSign = sg; hit = true; break; }
+            }
+            if (hit) break;
+          }
+        }
       }
     }
 
-    const maxSpd = inp.sprint ? RUN_SPEED : WALK_SPEED;
-    const tvx = wx * maxSpd, tvz = wz * maxSpd;
+    // un dedo: medio recorrido = caminar, a fondo = correr; el botón Correr suma un poco más
+    const mag = Math.min(1, Math.hypot(wx, wz));
+    let spd = mag <= 0.55 ? WALK_SPEED * (mag / 0.55) : WALK_SPEED + (JOY_RUN - WALK_SPEED) * smooth(0.55, 0.95, mag);
+    if (inp.sprint && mag > 0.1) spd = Math.max(spd, RUN_SPEED);
+    const k = mag > 1e-6 ? spd / mag : 0;
+    const tvx = wx * k, tvz = wz * k;
     const acc = (grounded ? GROUND_ACCEL : AIR_ACCEL) * dt;
     const dvx = tvx - vel.x, dvz = tvz - vel.z, dl = Math.hypot(dvx, dvz);
     if (dl > acc) { vel.x += (dvx / dl) * acc; vel.z += (dvz / dl) * acc; } else { vel.x = tvx; vel.z = tvz; }
@@ -478,7 +520,11 @@ export function createPlayer(): PlayerApi {
     else if (my < -0.05) pt = 0.4 * -my;    // subir sin aletear (pierde velocidad)
     if (flap) pt = Math.max(pt, 0.5);
     if (inp.sprint) pt = Math.min(pt, -0.9);
-    if (takeoffT > 0) pt = Math.max(pt, 0.45 * Math.min(1, takeoffT));
+    if (takeoffT > 0) {
+      // despegue decidido hasta ≥25 m sobre el suelo
+      if (pos.y - ground(pos.x, pos.z) >= 25 || takeoffT > 8) takeoffT = 0;
+      else { pt = Math.max(pt, 0.55); climbAssist = 1; }
+    }
 
     // --- mirar adelante, proporcional a la velocidad (mitad de las muestras por cuadro, alternadas) ---
     const v = Math.max(flySpeed, 10);
@@ -493,7 +539,7 @@ export function createPlayer(): PlayerApi {
       const sh = aheadSh[i], d = AHEAD_T[i] * v;
       if (!Number.isFinite(sh)) continue;
       if (sh > here + 1) {
-        need = Math.max(need, sh + 3);
+        need = Math.max(need, sh + FLY_CLEAR);
         if (sh + 2 > pos.y && d < wallD) { wallD = d; wallTop = sh; }
       } else need = Math.max(need, sh + FLY_CLEAR);
     }
@@ -576,11 +622,11 @@ export function createPlayer(): PlayerApi {
     }
     // piso/techos: empuje suave hacia arriba (sin saltos por ruido)
     const shN = surface(pos.x, pos.z);
-    const minY = shN + 1.2;
+    const minY = shN + 2.5;
     if (ny < minY) { ny = Math.max(shN + 0.4, ny + (minY - ny) * damp(14, dt)); if (pitch < 0) pitch *= 0.6; }
     pos.y = Math.min(ny, FLY_CEIL);
     clampBounds(pos, 5);
-    takeoffT = Math.max(0, takeoffT - dt);
+    if (takeoffT > 0) takeoffT += dt; // cuenta el tiempo de despegue (tope 8 s)
 
     // --- visual ---
     const flapping = flap || climbAssist > 0 || takeoffT > 0 || pitch > 0.2 || flySpeed < 10;
@@ -643,7 +689,18 @@ export function createPlayer(): PlayerApi {
     const focus = _focus.copy(pos);
     focus.y += flyingCam ? 0.4 : (mode === 'transforming' ? GIRL_H * 0.8 : GIRL_H * 0.9);
 
-    if (flyingCam && lookIdle > 2.2) {
+    if (focusReq) {
+      const fr = focusReq;
+      // encuadrar el punto pedido: cámara detrás de la nena mirando hacia el punto
+      fr.t -= dt;
+      const want = Math.atan2(fr.x - pos.x, -(fr.z - pos.z));
+      camYaw = wrap(camYaw + wrap(want - camYaw) * damp(2.5, dt));
+      const wantP = flyingCam ? 0.3 : 0.12;
+      camPitch += (wantP - camPitch) * damp(2, dt);
+      ctrlYaw = stickIdle > 0.15 ? camYaw : ctrlYaw;
+      lookIdle = 0; // al terminar, el seguimiento normal retoma tras su pausa habitual
+      if (fr.t <= 0) focusReq = null;
+    } else if (flyingCam && lookIdle > 2.2) {
       // la cámara vuelve sola detrás del águila
       camYaw = wrap(camYaw + wrap(heading - camYaw) * damp(2.2, dt));
       const wantPitch = clamp(0.26 - pitch * 0.35, 0.08, 0.7);
@@ -776,6 +833,8 @@ export function createPlayer(): PlayerApi {
       trail = new SparkTrail(c.scene);
       curtain = new EdgeCurtain(c.scene);
       try { audio = new PlayerAudio(); } catch { audio = null; }
+      c.focusOn = focusOn;
+      if (typeof location !== 'undefined' && location.search.includes('debug')) Object.assign(window as unknown as Record<string, unknown>, { __player: api, __playerCtx: c });
       pickStart();
       girlHolder.position.copy(pos);
       girlHolder.rotation.y = -facing;
@@ -793,6 +852,7 @@ export function createPlayer(): PlayerApi {
       inp.look.dx = 0; inp.look.dy = 0;
       if (ldx !== 0 || ldy !== 0) {
         camYaw = wrap(camYaw + ldx);
+        focusReq = null;
         ctrlYaw = wrap(ctrlYaw + ldx);
         camPitch = clamp(camPitch + ldy, CAM_PITCH_MIN, CAM_PITCH_MAX);
         lookIdle = 0;
