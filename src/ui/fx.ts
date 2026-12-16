@@ -1,22 +1,25 @@
 // Efectos: confeti en canvas y soniditos sintetizados con WebAudio (sin archivos).
 import { el } from './hud';
 
-interface Bit { x: number; y: number; vx: number; vy: number; r: number; vr: number; c: string; w: number; h: number; life: number }
+interface Bit { xmin: number; xmax: number; x: number; y: number; vx: number; vy: number; r: number; vr: number; c: string; w: number; h: number; life: number }
 const COLORS = ['#ff6b6b', '#ffd43b', '#69db7c', '#4dabf7', '#da77f2', '#ff922b', '#ffffff'];
 
 export class Confetti {
   root = el('canvas', 'ag-confetti');
   private g = this.root.getContext('2d')!;
   private bits: Bit[] = [];
+  /** Confeti que cae desde arriba por los costados (nunca por el tercio central: ahí está lo que se logró). */
   burst(n = 160) {
     const w = window.innerWidth, h = window.innerHeight;
     for (let i = 0; i < n; i++) {
       const left = i % 2 === 0;
+      const x = left ? Math.random() * w * 0.3 : w - Math.random() * w * 0.3;
       this.bits.push({
-        x: left ? w * 0.1 : w * 0.9, y: h * 0.75,
-        vx: (left ? 1 : -1) * (150 + Math.random() * 450), vy: -(500 + Math.random() * 700),
-        r: Math.random() * 6, vr: (Math.random() - 0.5) * 14, c: COLORS[i % COLORS.length],
-        w: 8 + Math.random() * 8, h: 5 + Math.random() * 6, life: 3 + Math.random(),
+        x, y: -20 - Math.random() * h * 0.5,
+        vx: (left ? -1 : 1) * Math.random() * 40, vy: 60 + Math.random() * 140,
+        r: Math.random() * 6, vr: (Math.random() - 0.5) * 10, c: COLORS[i % COLORS.length],
+        w: 7 + Math.random() * 7, h: 4 + Math.random() * 5, life: 3.2 + Math.random() * 1.2,
+        xmin: left ? 0 : w * 0.67, xmax: left ? w * 0.33 : w,
       });
     }
   }
@@ -31,8 +34,10 @@ export class Confetti {
     g.scale(dpr, dpr);
     this.bits = this.bits.filter((b) => (b.life -= dt) > 0);
     for (const b of this.bits) {
-      b.vy += 900 * dt; b.vx *= 1 - 1.2 * dt; b.vy *= 1 - 0.8 * dt;
-      b.x += b.vx * dt; b.y += b.vy * dt; b.r += b.vr * dt;
+      // caída suave con bamboleo; se queda en su costado
+      b.vy += 260 * dt; b.vy *= 1 - 1.1 * dt;
+      b.x += (b.vx + Math.sin(b.r * 2) * 30) * dt; b.y += b.vy * dt; b.r += b.vr * dt;
+      b.x = Math.max(b.xmin, Math.min(b.xmax, b.x));
       g.save(); g.translate(b.x, b.y); g.rotate(b.r); g.scale(1, Math.cos(b.r * 1.7));
       g.globalAlpha = Math.min(1, b.life);
       g.fillStyle = b.c; g.fillRect(-b.w / 2, -b.h / 2, b.w, b.h);
