@@ -1,3 +1,21 @@
 import type { CharactersApi, HumanoidRig } from '../core/types';
-export function createCharacters(): CharactersApi { throw new Error('characters: pendiente (agente Personajes)'); }
-export async function buildHumanoid(_id: string): Promise<HumanoidRig> { throw new Error('pendiente'); }
+import { buildFromLook, type HumanoidRigEx } from './humanoid';
+import { createCharactersImpl, getNpcPositions } from './npcs';
+import { lookById } from './styles';
+
+export type { HumanoidRigEx };
+/** Posiciones (x,z en metros) de Tom, Barbara, Almendrita… (solo role 'npc', sin peatones). Vacío antes de init. */
+export { getNpcPositions };
+
+/** NPCs de la familia + peatones. */
+export function createCharacters(): CharactersApi {
+  return createCharactersImpl();
+}
+
+/**
+ * Humanoide animado para un personaje de CHARACTERS (o genérico si el id no existe).
+ * Pies en y=0, mira a -Z, anims idle/walk/run/jump/fall/wave. Llamar rig.update(dt) cada frame.
+ */
+export async function buildHumanoid(characterId: string): Promise<HumanoidRig> {
+  return buildFromLook(lookById(characterId), { shadows: true });
+}
