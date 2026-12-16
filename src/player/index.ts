@@ -95,7 +95,9 @@ export function createPlayer(): PlayerApi {
   let lastBaseFov = BASE_FOV;
   const tune = { flyDist: 2.7, flyPitch: 0.38 }; // cerca y un poco desde arriba: águila ≥20% del alto en celular apaisado
   const KB_TURN = 1.8; // rad/s: giro con A/D o flechas (la cámara acompaña)
-  let focusReq: { x: number; z: number; t: number } | null = null;
+  let focusReq: { x: number; z: number; t: number; yaw: number; side: number; replan: number } | null = null;
+  let reframeT = 0; // tras volver a ser nena: encuadre normal de a pie en ~1 s
+  const WALK_PITCH = 0.15;
   let ctrlYaw = 0, stickIdle = 1, followRamp = 0, camYawAuto = 0, whiskerT = 0, girlAlpha = 1;
   let girlMats: THREE.Material[] = [];
   let fov = BASE_FOV;
@@ -153,8 +155,18 @@ export function createPlayer(): PlayerApi {
     p.x = clamp(p.x, B.minX + m, B.maxX - m);
     p.z = clamp(p.z, B.minZ + m, B.maxZ - m);
   }
+  const isWaterAt = (x: number, z: number) => { const sg = surface(x, z) - ground(x, z); return sg > 0.3 && sg < 2.5 && !isBlk(x, z); };
+  /** sin agua alrededor (orilla): el agua es superficie plana sobre el lecho, sin edificio */
+  function dryRing(x: number, z: number) {
+    for (let j = 0; j < 4; j++) {
+      const b = (j / 4) * TAU, px = x + Math.cos(b) * 4, pz = z + Math.sin(b) * 4;
+      const sg = surface(px, pz) - ground(px, pz);
+      if (sg > 0.3 && sg < 2.5 && !isBlk(px, pz)) return false; // agua (las copas de árboles quedan más altas)
+    }
+    return true;
+  }
   /** lugar libre en el suelo (calle/plaza) más cercano a (cx,cz) */
-  function findFreeGround(cx: number, cz: number, maxR: number, clearR = 2.5): { x: number; z: number } | null {
+  function findFreeGround(cx: number, cz: number, maxR: number, clearR = 2.5, dry = false): { x: number; z: number } | null {
     for (let r = 0; r <= maxR; r += 3) {
       const nA = Math.max(1, Math.round((TAU * r) / 3));
       for (let k = 0; k < nA; k++) {
@@ -162,6 +174,8 @@ export function createPlayer(): PlayerApi {
         const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
         if (!inBounds(x, z, 6)) continue;
         if (isBlk(x, z)) continue;
+        // seco: la superficie coincide con el suelo (en el río la superficie es el agua, por encima del lecho)
+        if (dry && (surface(x, z) - ground(x, z) > 0.3 || !dryRing(x, z))) continue;
         let ok = true;
         for (let j = 0; j < 6 && ok; j++) { const b = (j / 6) * TAU; if (isBlk(x + Math.cos(b) * clearR, z + Math.sin(b) * clearR)) ok = false; }
         if (ok) return { x, z };
@@ -221,7 +235,7 @@ export function createPlayer(): PlayerApi {
   /** ctx.focusOn: encuadrar suavemente un punto junto con la nena durante unos segundos */
   function focusOn(x: number, z: number, seconds = 3) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
-    focusReq = { x, z, t: clamp(num(seconds) || 3, 0.5, 15) };
+    focusReq = { x, z, t: clamp(num(seconds) || 3, 0.5, 15), yaw: camYaw, side: 0, replan: 0 };
   }
 
   // ---------- transformación ----------
@@ -241,6 +255,7 @@ export function createPlayer(): PlayerApi {
     mode = 'transforming';
     transDir = 'toWalk';
     transT = 0;
+    reframeT = 2.2;
     land = null;
     fx.trigger(pos.clone());
     audio?.sparkle(false);
@@ -253,11 +268,12 @@ export function createPlayer(): PlayerApi {
   /** "Paracaídas mágico": bajada guiada de 1,2–3,2 s a un lugar libre del suelo, con chispas. */
   function startLanding() {
     const h = pos.y - surface(pos.x, pos.z);
-    if (h < 2.5 && !isBlk(pos.x, pos.z)) { startToWalk(); return; }
+    if (h < 2.5 && !isBlk(pos.x, pos.z) && surface(pos.x, pos.z) - ground(pos.x, pos.z) < 0.3) { startToWalk(); return; }
     const fx_ = Math.sin(heading), fz = -Math.cos(heading);
     const ahead = clamp(h * 0.35, 4, 50);
     const cx = pos.x + fx_ * ahead, cz = pos.z + fz * ahead;
-    const free = findFreeGround(cx, cz, 90) ?? findFreeGround(pos.x, pos.z, 150);
+    // nunca al agua: primero un lugar seco; si no hay (muy raro), cualquier lugar libre más lejos
+    const free = findFreeGround(cx, cz, 90, 2.5, true) ?? findFreeGround(pos.x, pos.z, 240, 2.5, true) ?? findFreeGround(pos.x, pos.z, 150);
     // sin suelo libre cerca: aterrizar arriba del techo del punto actual
     const spot = free ?? { x: pos.x, z: pos.z };
     const ty = (free ? ground(spot.x, spot.z) : surface(spot.x, spot.z)) + 1.0;
@@ -367,6 +383,7 @@ export function createPlayer(): PlayerApi {
         vel.set(0, 0, 0);
         grounded = true;
         camPitch = clamp(camPitch, 0.1, 0.6);
+        reframeT = 1.1;
         lookIdle = 10;
         ctrlYaw = camYaw;
       }
@@ -398,7 +415,7 @@ export function createPlayer(): PlayerApi {
     if (kbSteer) {
       const t = kby < 0 ? -kbx : kbx; // marcha atrás: giro como un auto
       camYaw = wrap(camYaw + t * KB_TURN * (kby !== 0 ? 0.8 : 1) * (inp.sprint ? 0.85 : 1) * dt);
-      ctrlYaw = camYaw; stickIdle = 0; lookIdle = Math.max(lookIdle, 3);
+      ctrlYaw = camYaw; stickIdle = 0; lookIdle = Math.max(lookIdle, 3); focusReq = null; reframeT = 0;
     }
     let mxE = kbSteer ? 0 : mx, myE = kbSteer ? (kby !== 0 ? kby : 0) : my;
     if (kbFwd || kbSteer) myE *= 0.7; // teclado: W = caminar (el botón/Shift corre)
@@ -480,9 +497,11 @@ export function createPlayer(): PlayerApi {
 
     // horizontal, deslizando contra paredes
     const nx = pos.x + vel.x * dt, nz = pos.z + vel.z * dt;
-    if (!blockedAt(nx, nz, pos.y)) { pos.x = nx; pos.z = nz; }
-    else if (!blockedAt(nx, pos.z, pos.y)) { pos.x = nx; vel.z = 0; }
-    else if (!blockedAt(pos.x, nz, pos.y)) { pos.z = nz; vel.x = 0; }
+    // el agua del río también frena (no se mete caminando)
+    const stop = (x: number, z: number) => blockedAt(x, z, pos.y) || (grounded && isWaterAt(x, z) && !isWaterAt(pos.x, pos.z));
+    if (!stop(nx, nz)) { pos.x = nx; pos.z = nz; }
+    else if (!stop(nx, pos.z)) { pos.x = nx; vel.z = 0; }
+    else if (!stop(pos.x, nz)) { pos.z = nz; vel.x = 0; }
     else { vel.x = 0; vel.z = 0; }
     const bx = pos.x, bz = pos.z;
     clampBounds(pos, 0.5);
@@ -534,9 +553,14 @@ export function createPlayer(): PlayerApi {
     const here = surface(pos.x, pos.z);
 
     // --- cabeceo objetivo ---
+    // adelante (joystick/W) = avanzar más rápido casi a la misma altura (bajada muy suave que se
+    // nivela sola a ≥30 m sobre la superficie); atrás = frenar subiendo suave; la picada fuerte es
+    // solo el botón Picada/Shift; Aletear/Espacio sube.
     let pt = -0.06; // planeo: pierde ~1 m/s
-    if (my > 0.05) pt = -0.7 * my;          // picar
-    else if (my < -0.05) pt = 0.4 * -my;    // subir sin aletear (pierde velocidad)
+    const aglS = pos.y - here;
+    if (my > 0.05) pt = -0.05 * my * clamp((aglS - 30) / 25, 0, 1);
+    else if (my < -0.05) pt = 0.22 * -my;
+    if (my > 0.05 && aglS < 30) pt = Math.max(pt, clamp((30 - aglS) / 40, 0, 0.25)); // se nivela sola
     if (flap) pt = Math.max(pt, 0.5);
     if (inp.sprint) pt = Math.min(pt, -0.9);
     if (takeoffT > 0) {
@@ -601,6 +625,8 @@ export function createPlayer(): PlayerApi {
     if (flap) acc += 9;
     else if (climbAssist > 0) acc += 9 * climbAssist; // sube aleteando solo, sin perder velocidad
     if (inp.sprint) acc += 4;
+    else if (my > 0.05) acc += (FLY_CRUISE + 7 * my - flySpeed) * 0.6 + 2 * my; // adelante: un poco más rápido
+    else if (my < -0.05) acc -= 2.5 * -my; // atrás: frenar
     flySpeed = clamp(flySpeed + acc * dt, FLY_MIN, FLY_MAX);
 
     // --- giro con alabeo ---
@@ -702,6 +728,45 @@ export function createPlayer(): PlayerApi {
   let wantYawAuto = 0, wantPitchAuto = 0;
   const WHISKERS = [[0.45, 0], [-0.45, 0], [0.9, 0], [-0.9, 0], [1.5, 0], [-1.5, 0], [0, 0.35], [0.45, 0.3], [-0.45, 0.3]];
   const WHISKERS_PITCH = [[0, 0.35], [0, 0.7]];
+  /** Elige el yaw de cámara para que la nena (al centro) y el punto (a ~30–40° del centro) se vean
+   *  los dos: cámara a un costado-detrás de la nena; prueba ambos lados y prefiere el que tiene vista libre. */
+  const _fc = new THREE.Vector3();
+  function planFocus(fr: NonNullable<typeof focusReq>, flyingCam: boolean, dist: number, pitchW: number) {
+    const cam = ctx.camera;
+    const dx = fr.x - pos.x, dz = fr.z - pos.z, D = Math.hypot(dx, dz);
+    const beta = Math.atan2(dx, -dz);
+    if (D < 1.2) { fr.yaw = camYaw; return; }
+    const hh = Math.atan(Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)) * (cam.aspect > 0 ? cam.aspect : 1.78));
+    const aim = clamp(0.6, 0.3, hh - 0.22); // ángulo del punto respecto del centro
+    const head = _fc.set(pos.x, pos.y + (flyingCam ? 0.4 : GIRL_H * 0.9), pos.z);
+    const g0 = ground(head.x, head.z);
+    const py = ground(fr.x, fr.z) + 1.0;
+    type Opt = { yaw: number; free: boolean; clear: number; turn: number; side: number };
+    const opts: Opt[] = [];
+    for (const side of [1, -1]) {
+      let yaw = beta, ang = 0;
+      for (let d = 0; d <= 1.6; d += 0.08) {
+        yaw = wrap(beta + side * d);
+        const bx = -Math.sin(yaw) * dist, bz = Math.cos(yaw) * dist; // cámara detrás de la nena
+        const cx = pos.x + bx, cz = pos.z + bz;
+        ang = Math.abs(wrap(Math.atan2(fr.x - cx, -(fr.z - cz)) - yaw));
+        if (ang >= aim) break;
+      }
+      const back = backDir(yaw, pitchW, _back);
+      const clear = clipDistance(head, back, dist, g0);
+      const cx = head.x + back.x * clear, cy = head.y + back.y * clear, cz = head.z + back.z * clear;
+      let free = true;
+      for (let k = 1; k < 14 && free; k++) {
+        const u = k / 14, x = cx + (fr.x - cx) * u, y = cy + (py - cy) * u, z = cz + (fr.z - cz) * u;
+        if (isBlk(x, z) && y < surface(x, z)) free = false;
+      }
+      opts.push({ yaw, free, clear, turn: Math.abs(wrap(yaw - camYaw)), side });
+    }
+    const score = (o: Opt) => (o.free ? 0 : 10) + (o.clear < dist * 0.7 ? 5 : 0) + o.turn * 0.5 + (fr.side === o.side ? -0.6 : 0);
+    opts.sort((a, b) => score(a) - score(b));
+    fr.yaw = opts[0].yaw; fr.side = opts[0].side;
+  }
+
   function updateCamera(dt: number) {
     const cam = ctx.camera;
     const flyingCam = mode === 'fly' || land !== null || (mode === 'transforming' && transDir === 'toFly' && transT > 0.5);
@@ -710,15 +775,25 @@ export function createPlayer(): PlayerApi {
 
     if (focusReq) {
       const fr = focusReq;
-      // encuadrar el punto pedido: cámara detrás de la nena mirando hacia el punto
+      // encuadrar el punto pedido junto con la nena (cámara a un costado-detrás, punto a ~35° del centro)
       fr.t -= dt;
-      const want = Math.atan2(fr.x - pos.x, -(fr.z - pos.z));
-      camYaw = wrap(camYaw + wrap(want - camYaw) * damp(2.5, dt));
-      const wantP = flyingCam ? 0.3 : 0.12;
+      const wantP = flyingCam ? 0.3 : 0.3; // a pie, un poco desde arriba: se ve por encima de bancos y autos
+      fr.replan -= dt;
+      if (fr.replan <= 0) { fr.replan = 0.4; planFocus(fr, flyingCam, flyingCam ? 4 : 3.6, wantP); }
+      camYaw = wrap(camYaw + wrap(fr.yaw - camYaw) * damp(3, dt));
       camPitch += (wantP - camPitch) * damp(2, dt);
+      camPitchAuto *= 1 - damp(3, dt);
+      wantYawAuto = 0; reframeT = 0;
       ctrlYaw = stickIdle > 0.15 ? camYaw : ctrlYaw;
       lookIdle = 0; // al terminar, el seguimiento normal retoma tras su pausa habitual
       if (fr.t <= 0) focusReq = null;
+    } else if (reframeT > 0 && (mode === 'walk' || (mode === 'transforming' && transDir === 'toWalk'))) {
+      // recién aterrizada: volver al encuadre normal de a pie (detrás, con horizonte)
+      reframeT -= dt;
+      camYaw = wrap(camYaw + wrap((mode === 'walk' ? facing : heading) - camYaw) * damp(3, dt));
+      camPitch += (WALK_PITCH - camPitch) * damp(4, dt);
+      camPitchAuto *= 1 - damp(4, dt);
+      if (mode === 'walk') camDist += (3.3 - camDist) * damp(4, dt);
     } else if (flyingCam && lookIdle > 2.2) {
       // la cámara vuelve sola detrás del águila
       camYaw = wrap(camYaw + wrap(heading - camYaw) * damp(2.2, dt));
@@ -882,7 +957,7 @@ export function createPlayer(): PlayerApi {
       inp.look.dx = 0; inp.look.dy = 0;
       if (ldx !== 0 || ldy !== 0) {
         camYaw = wrap(camYaw + ldx);
-        focusReq = null;
+        focusReq = null; reframeT = 0;
         ctrlYaw = wrap(ctrlYaw + ldx);
         camPitch = clamp(camPitch + ldy, CAM_PITCH_MIN, CAM_PITCH_MAX);
         lookIdle = 0;
