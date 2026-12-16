@@ -39,6 +39,7 @@ interface Box { x0: number; x1: number; z0: number; z1: number; top: number; }
 
 function rand(seed: number) { return () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }; }
 
+export const counts = { g: 0, s: 0, b: 0 };
 function createFakeWorld(): WorldApi {
   const boxes: Box[] = [];
   const CELL = 50;
@@ -67,6 +68,11 @@ function createFakeWorld(): WorldApi {
   // pasillo de 2 m de ancho (pruebas de cámara)
   addBox(-43, 35, 4, 30, 8);
   addBox(-37, 35, 4, 30, 8);
+  // calle de 12 m entre paredes de 50 m (pruebas de vuelo)
+  addBox(-1509, -600, 6, 800, 50);
+  addBox(-1491, -600, 6, 800, 50);
+  // manzana gigante sin suelo libre (prueba de aterrizaje en techo)
+  addBox(1300, 2200, 400, 400, 30);
   // manzanas
   const r = rand(7);
   for (let bx = -1200; bx <= 1200; bx += 110) for (let bz = -1200; bz <= 1200; bz += 110) {
@@ -129,9 +135,9 @@ function createFakeWorld(): WorldApi {
       sun.position.set(focus.x + 80, focus.y + 140, focus.z + 60);
       sun.target.position.copy(focus);
     },
-    groundHeight: gh,
-    surfaceHeight(x, z) { const b = find(x, z); return b ? Math.max(b.top, gh(x, z)) : gh(x, z); },
-    isBlocked(x, z) { return !!find(x, z); },
+    groundHeight(x, z) { counts.g++; return gh(x, z); },
+    surfaceHeight(x, z) { counts.s++; const b = find(x, z); return b ? Math.max(b.top, gh(x, z)) : gh(x, z); },
+    isBlocked(x, z) { counts.b++; return !!find(x, z); },
   };
 }
 
@@ -193,7 +199,7 @@ async function main() {
       `WASD mover · mouse mirar · Espacio saltar/aletear · Shift correr/picar · E transformar`;
   };
   const dev = {
-    ctx, player: p, manual: false, paused: false,
+    ctx, player: p, manual: false, paused: false, counts,
     /** avanza `sec` segundos con pasos fijos (para pruebas automáticas) */
     step(sec: number, dt = 1 / 30, render = true) { for (let t = 0; t < sec - 1e-6; t += dt) frame(dt, render && t + dt >= sec - 1e-6); },
     frame,

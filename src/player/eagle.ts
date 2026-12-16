@@ -104,7 +104,7 @@ async function loadStorkEagle(castShadow: boolean): Promise<EagleModel> {
   const fan = new THREE.Shape();
   fan.moveTo(-6, -16); fan.lineTo(6, -16); fan.lineTo(16, -40); fan.lineTo(9, -46);
   fan.lineTo(0, -48); fan.lineTo(-9, -46); fan.lineTo(-16, -40); fan.lineTo(-6, -16);
-  const tail = new THREE.ExtrudeGeometry(fan, { depth: 2.6, bevelEnabled: false });
+  const tail = new THREE.ExtrudeGeometry(fan, { depth: 2.2, bevelEnabled: true, bevelThickness: 1.6, bevelSize: 1.4, bevelSegments: 2 });
   tail.rotateX(Math.PI / 2); tail.translate(0, 4, 0);
   parts.push({ g: tail, c: C_WHITE, a: tailAnchor });
   for (const sx of [-1, 1]) {
@@ -208,7 +208,7 @@ function appendParts(geo: THREE.BufferGeometry, parts: { g: THREE.BufferGeometry
   const idx = geo.index;
   let total = base, totalIdx = idx ? idx.count : base;
   const prepared = parts.map((p) => {
-    const g = p.g.index ? p.g : p.g.toNonIndexed();
+    const g = p.g;
     const pp = g.getAttribute('position');
     const ii = g.index ? Array.from(g.index.array) : Array.from({ length: pp.count }, (_, k) => k);
     total += pp.count; totalIdx += ii.length;
