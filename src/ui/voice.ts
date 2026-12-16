@@ -61,7 +61,11 @@ export class Voice {
     this.last.set(text, now);
     if (prio >= 2) this.queue = this.queue.filter((q) => q.prio >= 2);
     this.queue.push({ text, prio });
-    if (this.queue.length > 2) this.queue.splice(0, this.queue.length - 2); // cola corta
+    // cola corta: si sobra, se descarta primero lo menos importante (la frase de la misión no se pisa)
+    while (this.queue.length > 2) {
+      const min = Math.min(...this.queue.map((q) => q.prio));
+      this.queue.splice(this.queue.findIndex((q) => q.prio === min), 1);
+    }
     this.pump();
   }
 

@@ -13,8 +13,14 @@ interface Mission {
   icon: string;
   /** id de personaje cuya cara se muestra (encontrar persona / su casa) */
   face?: string;
+  /** color de la casita (el mundo pinta cada casa de la familia de un color) */
+  color?: string;
   /** frase que se dice al empezar la misión */
   say: string;
+  /** qué se logró (voz y cartel del festejo) */
+  doneSay: string;
+  /** al cumplirse (p.ej. encuadrar al personaje encontrado) */
+  onDone?(c: GameContext): void;
   done: boolean;
   li: HTMLLIElement;
   target(): { x: number; z: number } | null;
@@ -36,6 +42,7 @@ const PRAISE = ['¡Muy bien, Almen!', '¡Genial, Almendrita!', '¡Bravo, Almen!'
 // Flecha con cola (cuerpo + punta), con borde blanco para que se vea sobre cualquier fondo.
 // Flecha curva de "date vuelta" (objetivo atrás). Se espeja para el lado izquierdo.
 const UTURN_SVG = '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M12 44 L12 22 A12 12 0 0 1 36 22 L36 26 L44 26 L31 41 L18 26 L26 26 L26 22 A2 2 0 0 0 22 22 L22 44 Z" fill="#ff6b00" stroke="#fff" stroke-width="3.5" stroke-linejoin="round"/></svg>';
+const houseSvg = (c: string) => `<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3 L30 15 L26 15 L26 29 L6 29 L6 15 L2 15 Z" fill="${c.replace(/[^#\w(),.% ]/g, '')}" stroke="#1b2a4a" stroke-width="2.2" stroke-linejoin="round"/><rect x="13" y="19" width="6" height="10" fill="#fff" stroke="#1b2a4a" stroke-width="1.6"/></svg>`;
 const ARROW_SVG = '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 3 L42 23 L31 23 L31 45 L17 45 L17 23 L6 23 Z" fill="#ff6b00" stroke="#fff" stroke-width="3.5" stroke-linejoin="round"/></svg>';
 
 export class Missions {
@@ -60,7 +67,16 @@ export class Missions {
   private lastBar = NaN;
   private praise = 0;
   private announced = false;
+  /** festejo grande: misión visible cumplida */
   onComplete: (text: string, all: boolean) => void = () => {};
+  /** festejo chico: encontró a alguien sin que fuera la misión visible */
+  onFound: (text: string, face: string) => void = () => {};
+  /** personajes ya encontrados (para no festejar dos veces el hallazgo casual) */
+  private found = new Set<string>();
+  private findFns: { id: string; who: string; find: () => { x: number; z: number } | null }[] = [];
+  /** se alejó al menos 300 m de la Catedral (para "Volvé a la Catedral") */
+  private farFromCat = false;
+  private cat: Landmark | undefined;
   /** frases para la voz */
   onSay: (text: string, important: boolean, force?: boolean) => void = () => {};
 
@@ -112,40 +128,47 @@ export class Missions {
       if (typeof ctx.npcPositions !== 'function') return null;
       const who = label(id);
       const find = () => ctx.npcPositions!().find((n) => n.id === id) ?? null;
-      return { icon: '🔎', face: id, text: `Encontrá a ${who}`, say: `¡Buscá a ${who}!`,
-        check: (g) => { const n = find(); return !!n && near(g, n.x, n.z, 10); }, target: find };
+      this.findFns.push({ id, who, find });
+      return { icon: '🔎', face: id, text: `Encontrá a ${who}`, say: `¡Buscá a ${who}!`, doneSay: `¡Encontraste a ${who}!`,
+        check: (g) => { const n = find(); return !!n && near(g, n.x, n.z, 10); }, target: find,
+        onDone: (g) => { this.found.add(id); const n = find(); if (n) g.focusOn?.(n.x, n.z, 3); } };
     };
     const home = (id: string): Spec | null => {
       const c = CHARACTERS.find((d) => d.id === id);
       const lm = c?.home ? lms.find((l) => l.id === c.home) : undefined;
       if (!lm) return null; // el mundo no publicó la casa: no hay misión
       const who = label(id);
-      return { icon: '🏠', face: id, text: `Volá a la casa de ${who}`, say: `¡Volá a la casa de ${who}!`,
+      const color = (lm as Landmark & { color?: string }).color;
+      return { icon: '🏠', face: id, color, text: `Volá a la casa de ${who}`, say: `¡Volá a la casa de ${who}!`, doneSay: `¡Llegaste a la casa de ${who}!`,
         check: (g) => near(g, lm.x, lm.z, 70), target: () => lm };
     };
-    const place = (re: RegExp, icon: string, text: string, say: string, r: number, fly: boolean): Spec | null => {
-      const l: Landmark | undefined = findLm(re);
+    const place = (l: Landmark | undefined, icon: string, text: string, say: string, doneSay: string, r: number, extra?: (g: GameContext) => boolean): Spec | null => {
       if (!l) return null;
-      return { icon, text, say, check: (g) => near(g, l.x, l.z, r) && (!fly || g.player.mode === 'fly'), target: () => l };
+      return { icon, text, say, doneSay, check: (g) => near(g, l.x, l.z, r) && g.player.mode === 'fly' && (!extra || extra(g)), target: () => l };
     };
+    const byId = (...ids: string[]) => ids.map((i) => lms.find((l) => l.id === i)).find(Boolean);
     const ids = npcs.map((n) => n.id);
     const dad = ids.find((i) => label(i) === 'papá');
     const mom = ids.find((i) => label(i) === 'mamá');
     const others = ids.filter((i) => i !== dad && i !== mom);
+    this.cat = byId('catedral') ?? findLm(/catedral/i);
+    // río: por id (no por nombre: "Tren de la Costa" no es el río)
+    const rio = byId('rio', 'puerto') ?? lms.find((l) => /\br[ií]o de la plata\b|n[aá]utico/i.test(l.name));
+    // Orden pensado para las distancias reales (inicio en Plaza Mitre): primero lo cercano.
+    // A pie sólo se buscan personas, que están en (o cerca de) su casa, a la que ya se llegó volando.
     const order: (Spec | null)[] = [
-      { icon: '🦅', text: '¡Convertite en águila!', say: `¡${NAME}, tocá el águila para volar!`, check: (g) => g.player.mode === 'fly', target: () => null },
-      dad ? findPerson(dad) : null,
-      mom ? home(mom) : null,
-      place(/hip[oó]dromo/i, '🐎', 'Volá hasta el Hipódromo', '¡Volá hasta los caballos del Hipódromo!', 250, true),
-      { icon: '☁️', text: 'Volá bien alto', say: '¡Subí bien alto, hasta las nubes!', check: (g) => g.player.mode === 'fly' && heightAboveGround(g) > 100, target: () => null,
+      { icon: '🦅', text: '¡Convertite en águila!', say: `¡${NAME}, tocá el águila para volar!`, doneSay: '¡Sos un águila!', check: (g) => g.player.mode === 'fly', target: () => null },
+      { icon: '☁️', text: 'Volá bien alto', say: '¡Subí bien alto, hasta las nubes!', doneSay: '¡Qué alto volaste!', check: (g) => g.player.mode === 'fly' && heightAboveGround(g) > 100, target: () => null,
         progress: (g) => (g.player.mode === 'walk' ? 0 : Math.max(0, Math.min(1, heightAboveGround(g) / 100))) },
-      dad ? home(dad) : null,
-      mom ? findPerson(mom) : null,
-      place(/\br[ií]o\b|costa|puerto|n[aá]utico|ribera/i, '🌊', 'Volá hasta el río', '¡Volá hasta el río!', 250, true),
       ...others.flatMap((o) => [home(o), findPerson(o)]),
+      place(this.cat, '⛪', 'Volvé a la Catedral', '¡Volá de vuelta a la Catedral!', '¡Llegaste a la Catedral!', 80, () => this.farFromCat),
+      place(rio, '🌊', 'Volá hasta el río', '¡Volá hasta el río!', '¡Llegaste al río!', 250),
+      dad ? home(dad) : null,
+      dad ? findPerson(dad) : null,
+      place(byId('hipodromo') ?? findLm(/hip[oó]dromo/i), '🐎', 'Volá hasta el Hipódromo', '¡Volá hasta los caballos del Hipódromo!', '¡Llegaste al Hipódromo!', 250),
+      mom ? home(mom) : null,
+      mom ? findPerson(mom) : null,
     ];
-    const cat = findLm(/catedral/i);
-    if (cat) order.push({ icon: '⛪', text: 'Volvé a la Catedral', say: '¡Volvé a la Catedral!', check: (g, done) => done >= 2 && near(g, cat.x, cat.z, 60), target: () => cat });
 
     for (const s of order) {
       if (!s) continue;
@@ -181,14 +204,27 @@ export class Missions {
     if (this.acc >= 0.25) {
       this.acc = 0;
       let changed = false;
-      let doneCount = this.items.filter((m) => m.done).length;
-      for (const m of this.items) {
-        if (m.done) continue;
-        if (m.check(ctx, doneCount)) {
-          m.done = true; doneCount++; changed = true;
-          const all = doneCount === this.items.length;
-          this.onComplete(m.text, all);
-          this.onSay(all ? '¡Lo lograste todo, Almen! ¡Sos una genia!' : PRAISE[this.praise++ % PRAISE.length], true, true);
+      const p = ctx.player.position;
+      if (this.cat && !this.farFromCat && Math.hypot(p.x - this.cat.x, p.z - this.cat.z) >= 300) this.farFromCat = true;
+      // SÓLO se cumple la misión visible
+      const m = this.cur;
+      if (m && !m.done && m.check(ctx, this.items.filter((x) => x.done).length)) {
+        m.done = true; changed = true;
+        const all = this.items.every((x) => x.done);
+        m.onDone?.(ctx);
+        this.onComplete(m.doneSay, all);
+        this.onSay(all ? `${m.doneSay} ¡Lo lograste todo, Almen! ¡Sos una genia!` : `${m.doneSay} ${PRAISE[this.praise++ % PRAISE.length]}`, true, true);
+      } else {
+        // hallazgo casual de una persona (no es la misión visible): festejo chico aparte
+        for (const f of this.findFns) {
+          if (this.found.has(f.id) || (m?.face === f.id && m.icon === '🔎')) continue;
+          const n = f.find();
+          if (n && near(ctx, n.x, n.z, 8)) {
+            this.found.add(f.id);
+            this.onFound(`¡Encontraste a ${f.who}!`, f.id);
+            this.onSay(`¡Encontraste a ${f.who}!`, true);
+            break;
+          }
         }
       }
       if (changed) {
@@ -199,11 +235,18 @@ export class Missions {
     this.updateCard(ctx);
   }
 
-  private visual(m: { icon: string; face?: string }, cls: string) {
+  private visual(m: { icon: string; face?: string; color?: string }, cls: string) {
     const v = el('span', cls);
     if (m.face) {
-      v.append(faceEl(m.face, m.icon === '🏠' ? '🏠' : '🙂'));
-      if (m.icon === '🏠') v.append(el('span', 'ag-badge', '🏠'));
+      const f = faceEl(m.face, m.icon === '🏠' ? '🏠' : '🙂');
+      v.append(f);
+      if (m.icon === '🏠') {
+        // casita del mismo color que la casa en el mundo
+        if (m.color) {
+          f.style.borderColor = m.color;
+          v.append(el('span', 'ag-badge ag-badge-house', houseSvg(m.color)));
+        } else v.append(el('span', 'ag-badge', '🏠'));
+      }
       v.classList.add('ag-has-face');
     } else v.textContent = m.icon;
     return v;

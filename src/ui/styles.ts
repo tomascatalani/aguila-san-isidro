@@ -33,14 +33,15 @@ export const CSS = /* css */ `
 .ag-compass-target{position:absolute;top:50%;left:50%;font-size:22px;transform:translate(-50%,-50%);transition:opacity .3s;filter:drop-shadow(0 1px 1px #fff)}
 
 /* ---------- Lugar cercano (2 renglones: "Estás cerca de" + nombre) ---------- */
-.ag-place{position:absolute;display:flex;justify-content:center;opacity:0;transition:opacity .8s,transform .8s;transform:translateY(-8px);
-  left:calc(var(--sal) + min(300px,40vw) + 30px);right:calc(var(--sar) + min(300px,40vw) + 30px);top:calc(var(--sat) + 66px)}
+.ag-place{position:absolute;display:flex;justify-content:center;opacity:0;transition:opacity .8s,transform .8s,bottom .6s;transform:translateY(8px);
+  left:calc(var(--sal) + var(--mm) + 30px);right:calc(var(--sar) + var(--aw) + 40px);bottom:calc(var(--sab) + 14px + var(--hh, 0px));pointer-events:none}
 .ag-place.ag-show{opacity:1;transform:none}
-.ag-place-pill{display:flex;align-items:center;gap:10px;padding:6px 18px 6px 8px;border-radius:24px;background:rgba(27,42,74,.86);color:#fff;
-  max-width:100%;line-height:1.15}
-.ag-place-txt{display:flex;flex-direction:column;align-items:center;text-align:center;min-width:0;padding-left:8px}
-.ag-place small{display:block;font-size:13px;font-weight:700;opacity:.85}
-.ag-place b{display:block;color:#ffd43b;font-size:clamp(16px,2.4vw,22px);font-weight:900;overflow-wrap:break-word;hyphens:auto}
+/* chico, abajo y en una sola línea por renglón: nunca más angosto que ~220 px ni corta palabras (la voz ya dice el lugar) */
+.ag-place-pill{display:flex;align-items:center;gap:8px;padding:5px 16px 5px 8px;border-radius:22px;background:rgba(27,42,74,.86);color:#fff;
+  min-width:min(220px,100%);max-width:100%;line-height:1.15;box-sizing:border-box;white-space:nowrap}
+.ag-place-txt{display:flex;flex-direction:column;align-items:center;text-align:center;min-width:0;flex:1 1 auto;padding-left:6px}
+.ag-place small{display:block;font-size:12px;font-weight:700;opacity:.85}
+.ag-place b{display:block;max-width:100%;color:#ffd43b;font-size:clamp(15px,2vw,19px);font-weight:900;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ag-face-place{width:48px;height:48px;flex:0 0 48px;border-width:3px}
 .ag-touch .ag-place{top:auto;bottom:calc(var(--sab) + 12px);left:calc(var(--sal) + 225px);right:calc(var(--sar) + var(--aw) + 26px);transform:translateY(8px)}
 .ag-touch.ag-phone .ag-place{left:calc(var(--sal) + 175px)}
@@ -97,6 +98,7 @@ export const CSS = /* css */ `
 .ag-phone .ag-mcard-arrow{width:48px;height:48px}
 .ag-phone .ag-mcard-text{font-size:11px}
 .ag-phone .ag-mcard-bar{height:10px}
+.ag-badge-house svg{width:80%;height:80%}
 .ag-badge{position:absolute;right:-8px;bottom:-6px;font-size:.42em;background:#fff;border-radius:50%;width:1.5em;height:1.5em;display:flex;align-items:center;justify-content:center;box-shadow:0 1px 4px rgba(0,0,0,.3)}
 .ag-has-face{font-size:72px}
 .ag-phone .ag-has-face{font-size:44px}
@@ -141,6 +143,8 @@ export const CSS = /* css */ `
 .ag-banner.ag-show{opacity:1;transform:translate(-50%,-50%) scale(1)}
 .ag-banner small{display:block;font-size:.45em;color:#1b2a4a;margin-top:4px}
 .ag-banner-big{display:block;font-size:2.2em;line-height:1.1}
+.ag-banner-small{font-size:.8em}
+.ag-banner-face{width:1.6em;height:1.6em}
 .ag-confetti{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 
 /* ---------- Botones de acción ---------- */
@@ -194,6 +198,7 @@ export const CSS = /* css */ `
   background:rgba(27,42,74,.75);color:#fff;font-size:15px;font-weight:700;transition:opacity 1s;width:max-content;max-width:calc(100% - 2 * (var(--mm) + 40px));text-align:center;line-height:1.9}
 .ag-help kbd{display:inline-block;min-width:24px;padding:1px 6px;border-radius:6px;background:#fff;color:#1b2a4a;font:inherit;font-weight:900;text-align:center;box-shadow:0 2px 0 #9aa7c2;margin:0 1px}
 .ag-touch .ag-help{display:none}
+@media (max-width:1000px){.ag-help .ag-hl{display:none}.ag-help{font-size:13px;line-height:1.8;padding:5px 10px;max-width:calc(100% - var(--mm) - var(--aw) - 90px)}.ag-help kbd{min-width:18px;padding:0 4px}}
 
 /* ---------- Pantalla de inicio / carga ---------- */
 .ag-start{position:absolute;inset:0;pointer-events:auto;touch-action:manipulation;overflow:auto;
@@ -291,6 +296,11 @@ export const CSS = /* css */ `
 .ag-touch.ag-phone.ag-portrait .ag-look-hint{right:calc(var(--sar) + 16px);bottom:auto;top:45%}
 
 .ag-phone:not(.ag-portrait) .ag-mcard-text{display:none}
+/* celular apaisado (el dispositivo principal): tarjeta compacta para dejar ver la escena */
+.ag-touch.ag-phone:not(.ag-portrait):not(.ag-short) .ag-missions{width:min(168px,26vw)}
+.ag-touch.ag-phone:not(.ag-portrait):not(.ag-short) .ag-mcard-visual{font-size:40px;width:50px;height:50px}
+.ag-touch.ag-phone:not(.ag-portrait):not(.ag-short) .ag-mcard-visual .ag-face{width:50px;height:50px}
+.ag-touch.ag-phone:not(.ag-portrait):not(.ag-short) .ag-mcard-arrow{width:44px;height:44px}
 .ag-touch.ag-phone:not(.ag-portrait):not(.ag-short) .ag-btn-sprint{right:130px;bottom:84px}
 .ag-touch.ag-portrait .ag-look-hint{bottom:auto;top:38%}
 .ag-ui.ag-touch.ag-portrait{--cw:max(150px,min(300px,calc(100vw - 2 * (var(--mm) + 70px))))}
