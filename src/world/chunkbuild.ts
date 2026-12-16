@@ -1,7 +1,7 @@
 // Construcción de geometrías por chunk: edificios (fusionados), calles, agua chica y árboles instanciados.
 import * as THREE from 'three';
 import type { BuildingRec, ChunkData } from './data';
-import { FACADE_U, FACADE_V } from './textures';
+import { PLAIN_ROOF_UV, PLAIN_WALL_UV } from './textures';
 
 export interface Materials {
   wallHouse: THREE.Material; wallBuilding: THREE.Material; roofFlat: THREE.Material; roofTile: THREE.Material;
@@ -12,10 +12,6 @@ export interface Materials {
 
 const hash = (a: number, b: number) => { const s = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return s - Math.floor(s); };
 
-const HOUSE_WALLS = ['#f2efe8', '#efe6d2', '#e8dcc4', '#f4f1ea', '#dcd6cc', '#e9d9bf', '#f0e4c8', '#d8c9b4', '#e6e2da', '#c98f6e', '#ebe1cf'];
-const BUILDING_WALLS = ['#d9d4cb', '#c9c3b8', '#b9aea0', '#e3ded5', '#a9604a', '#b46b50', '#cfc6b6', '#bfb7ad', '#e8e4dc', '#9f9a92'];
-const ROOF_FLAT = ['#b0aaa0', '#9b5845', '#d3d0c8', '#8f8b83', '#a8a196', '#a35f48', '#c4c0b8'];
-const ROOF_TILE = ['#b4563b', '#a24c35', '#8f4632', '#6e5f58', '#c0623f', '#5c5552'];
 
 class GeoBuf {
   pos: number[] = []; nor: number[] = []; uv: number[] = []; col: number[] = []; idx: number[] = [];
@@ -38,145 +34,333 @@ class GeoBuf {
 
 export interface BuiltBuilding { ring: number[]; top: number; ridge: number; }
 
-/** Construye los edificios del chunk. Devuelve meshes y los sólidos (para colisión). */
-export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: number) => number, mats: Materials, exclude: (x: number, z: number) => boolean, low = false) {
-  const wallsH = new GeoBuf(), roofF = new GeoBuf(), detail = new GeoBuf();
-  // en 'low' todo va a 1 material de paredes y 1 de techos (menos draw calls)
-  const wallsB = low ? wallsH : new GeoBuf(), roofT = low ? roofF : new GeoBuf();
-  const dcol = new THREE.Color();
-  const solids: BuiltBuilding[] = [];
-  const col = new THREE.Color();
-  for (const rec of recs) {
-    const h = rec[0], minH = rec[1], kind = rec[2], roof = rec[3];
-    let ring = rec.slice(4);
-    const n = ring.length / 2;
-    if (n < 3) continue;
-    let cx = 0, cz = 0;
-    for (let i = 0; i < n; i++) { cx += ring[i * 2]; cz += ring[i * 2 + 1]; }
-    cx /= n; cz /= n;
-    if (exclude(cx, cz)) continue;
-    // puerta en el frente (casas procedurales: el lado 0-1 da a la calle)
-    if (roof & 2 && n === 4) {
-      const ax = ring[0], az = ring[1], bx = ring[2], bz = ring[3];
-      const L = Math.hypot(bx - ax, bz - az);
-      let nx = -(bz - az) / L, nz = (bx - ax) / L;
-      const mx = (ax + bx) / 2, mz = (az + bz) / 2;
-      if ((mx - cx) * nx + (mz - cz) * nz < 0) { nx = -nx; nz = -nz; }
-      const ux = (bx - ax) / L, uz = (bz - az) / L;
-      const off = (hash(cz, cx) - 0.5) * L * 0.4;
-      const g = ground(mx, mz);
-      const quad = (w: number, y0: number, y1: number, along: number, out: number, c: THREE.Color) => {
-        const px = mx + ux * along + nx * out, pz = mz + uz * along + nz * out;
-        const a = detail.vert(px - ux * w / 2, y0, pz - uz * w / 2, nx, 0, nz, 0, 0, c), b = detail.vert(px + ux * w / 2, y0, pz + uz * w / 2, nx, 0, nz, 1, 0, c);
-        const cc = detail.vert(px + ux * w / 2, y1, pz + uz * w / 2, nx, 0, nz, 1, 1, c), d = detail.vert(px - ux * w / 2, y1, pz - uz * w / 2, nx, 0, nz, 0, 1, c);
-        // orientación: normal (b-a)x(d-a) debe ir hacia n
-        // (b-a)x(c-a) es paralelo a u x up = (-uz, 0, ux)
-        if (-uz * nx + ux * nz > 0) detail.idx.push(a, b, cc, a, cc, d); else detail.idx.push(a, cc, b, a, d, cc);
-      };
-      dcol.set(hash(cx + 1, cz) < 0.5 ? '#5a3b26' : '#3d3a36');
-      quad(1.05, g - 0.2, g + 2.15, off, 0.05, dcol);
-      dcol.set('#f1eee6');
-      quad(1.35, g + 2.1, g + 2.3, off, 0.04, dcol); // dintel
+type P2 = [number, number];
+
+// Paletas de San Isidro: casas blancas, crema, ocre claro, ladrillo visto; tejas rojas/anaranjadas, algo de pizarra.
+const HOUSE_WALLS = ['#f4f1ea', '#f1ead9', '#efe3c6', '#ead7b0', '#f3efe6', '#e7d3b5', '#f2dcc8', '#ece6d6', '#f0e6c0', '#dfe0d8'];
+const BRICK = ['#a65a3f', '#b0654a', '#9a5039', '#b87358'];
+const TILE = ['#b4502e', '#c2623a', '#a8472c', '#c97446', '#9c4630', '#b85a36', '#d0804e'];
+const SLATE = ['#5b6066', '#4f565c', '#6a6a68'];
+const SHUTTERS = ['#2f5d43', '#4a3326', '#f2f0ea', '#2c4b66', '#6b4a32', '#3d5a3a'];
+const PLASTER = ['#efe6d4', '#e9c9a6', '#e4b79a', '#f2efe8', '#ece0b8', '#d9d2c6', '#e8d7c3', '#cfc4b0'];
+const INDUSTRIAL = ['#c9c5bc', '#b8b4ab', '#d2cec4', '#a9aba6'];
+const AWNINGS = ['#b3322b', '#2d6a3e', '#2b4f86', '#c8862a', '#5a3b6b', '#3b3b3b'];
+
+class Emit {
+  constructor(public b: GeoBuf) {}
+  /** Polígono plano convexo con la normal hacia `want` (se corrige el orden si hace falta). */
+  poly(pts: THREE.Vector3[], want: THREE.Vector3, c: THREE.Color, uv: ((p: THREE.Vector3) => [number, number]) | [number, number], k = 1) {
+    const n = new THREE.Vector3().subVectors(pts[1], pts[0]).cross(new THREE.Vector3().subVectors(pts[2], pts[0]));
+    if (n.lengthSq() < 1e-10) return;
+    n.normalize();
+    const flip = n.dot(want) < 0; if (flip) n.negate();
+    const base = this.b.pos.length / 3;
+    for (const p of pts) { const t = typeof uv === 'function' ? uv(p) : uv; this.b.vert(p.x, p.y, p.z, n.x, n.y, n.z, t[0], t[1], c, k); }
+    for (let i = 1; i + 1 < pts.length; i++) { if (flip) this.b.idx.push(base, base + i + 1, base + i); else this.b.idx.push(base, base + i, base + i + 1); }
+  }
+  /** Rectángulo vertical sobre una pared (a→b), centrado en `along` (m desde a), de ancho w, entre y0 e y1, separado `out` m. */
+  wallRect(ax: number, az: number, ux: number, uz: number, nx: number, nz: number, along: number, w: number, y0: number, y1: number, out: number, c: THREE.Color, uv: [number, number] = [0, 0]) {
+    const px = ax + ux * along + nx * out, pz = az + uz * along + nz * out;
+    const V = (s: number, y: number) => new THREE.Vector3(px + ux * s, y, pz + uz * s);
+    this.poly([V(-w / 2, y0), V(w / 2, y0), V(w / 2, y1), V(-w / 2, y1)], new THREE.Vector3(nx, 0, nz), c, uv);
+  }
+  box(cx: number, cz: number, ux: number, uz: number, hw: number, hd: number, y0: number, y1: number, c: THREE.Color, uv: [number, number], top = true) {
+    const vx = -uz, vz = ux;
+    const C = (a: number, b: number, y: number) => new THREE.Vector3(cx + ux * a + vx * b, y, cz + uz * a + vz * b);
+    const sides: [number, number, number, number][] = [[-hw, -hd, hw, -hd], [hw, -hd, hw, hd], [hw, hd, -hw, hd], [-hw, hd, -hw, -hd]];
+    for (const [a0, b0, a1, b1] of sides) {
+      const mx = (a0 + a1) / 2, mb = (b0 + b1) / 2;
+      const want = new THREE.Vector3(ux * mx + vx * mb, 0, uz * mx + vz * mb);
+      this.poly([C(a0, b0, y0), C(a1, b1, y0), C(a1, b1, y1), C(a0, b0, y1)], want, c, uv);
     }
-    // orientación: queremos área (shoelace) negativa => normal "izquierda" hacia afuera
-    let A = 0;
-    for (let i = 0; i < n; i++) { const j = (i + 1) % n; A += ring[i * 2] * ring[j * 2 + 1] - ring[j * 2] * ring[i * 2 + 1]; }
-    if (A > 0) { const r: number[] = []; for (let i = n - 1; i >= 0; i--) r.push(ring[i * 2], ring[i * 2 + 1]); ring = r; }
+    if (top) this.poly([C(-hw, -hd, y1), C(hw, -hd, y1), C(hw, hd, y1), C(-hw, hd, y1)], new THREE.Vector3(0, 1, 0), c, uv);
+  }
+}
+
+/** Rectángulo de área mínima que contiene el polígono (calibres rotantes sobre las aristas). */
+function minRect(pts: P2[]) {
+  let best = { area: Infinity, c: [0, 0] as P2, u: [1, 0] as P2, hu: 0, hv: 0 };
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 0.3) continue;
+    const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L;
+    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+    for (const p of pts) { const u = p[0] * ux + p[1] * uz, v = -p[0] * uz + p[1] * ux; u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+    const area = (u1 - u0) * (v1 - v0);
+    if (area < best.area) {
+      const cu = (u0 + u1) / 2, cv = (v0 + v1) / 2;
+      best = { area, c: [cu * ux - cv * uz, cu * uz + cv * ux], u: [ux, uz], hu: (u1 - u0) / 2, hv: (v1 - v0) / 2 };
+    }
+  }
+  return best;
+}
+function polyArea(pts: P2[]) { let A = 0; for (let i = 0; i < pts.length; i++) { const j = (i + 1) % pts.length; A += pts[i][0] * pts[j][1] - pts[j][0] * pts[i][1]; } return A / 2; }
+
+/**
+ * Construye los edificios del chunk: casas con techo inclinado (tejas/pizarra), ventanas con marco y postigos, puerta,
+ * chimenea, cerco vivo; departamentos con balcones y terraza; comercios con vidriera y toldo. Fusionado en 3 mallas:
+ * paredes (1 material, textura de departamentos; las casas usan una UV lisa), techos (tejas en gris + color por vértice)
+ * y detalle cercano (ventanas, puertas, toldos, cercos; solo vértice).
+ */
+export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: number) => number, mats: Materials, exclude: (x: number, z: number) => boolean, low = false) {
+  const walls = new Emit(new GeoBuf()), roofs = new Emit(new GeoBuf()), det = new Emit(new GeoBuf());
+  const solids: BuiltBuilding[] = [];
+  const WUV = PLAIN_WALL_UV, RUV = PLAIN_ROOF_UV;
+  const cWall = new THREE.Color(), cRoof = new THREE.Color(), cTmp = new THREE.Color(), cTrim = new THREE.Color('#f4f2ec');
+  const cGlass = new THREE.Color('#2e3b48'), cDoor = new THREE.Color(), cShut = new THREE.Color(), cDark = new THREE.Color('#3a3a38');
+  const UP = new THREE.Vector3(0, 1, 0);
+
+  const windowAt = (ax: number, az: number, ux: number, uz: number, nx: number, nz: number, along: number, y: number, w: number, hgt: number, shutters: boolean) => {
+    det.wallRect(ax, az, ux, uz, nx, nz, along, w + 0.24, y - 0.12, y + hgt + 0.12, 0.03, cTrim);
+    det.wallRect(ax, az, ux, uz, nx, nz, along, w, y, y + hgt, 0.05, cGlass);
+    if (shutters && !low) {
+      det.wallRect(ax, az, ux, uz, nx, nz, along - w / 2 - 0.12 - w / 4, w / 2, y - 0.05, y + hgt + 0.05, 0.04, cShut);
+      det.wallRect(ax, az, ux, uz, nx, nz, along + w / 2 + 0.12 + w / 4, w / 2, y - 0.05, y + hgt + 0.05, 0.04, cShut);
+    }
+  };
+
+  /** Ventanas a lo largo de una pared (y puerta si es el frente). */
+  const facade = (a: P2, b: P2, n: P2, g0: number, floors: number, front: boolean, r: number, garage: boolean) => {
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 2.2) return;
+    const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L;
+    if (garage) { // portón de garaje
+      det.wallRect(a[0], a[1], ux, uz, n[0], n[1], L / 2, Math.min(2.8, L - 0.6), g0, g0 + 2.2, 0.04, cTmp.set(r < 0.5 ? '#ecebe6' : '#6b4b33'));
+      return;
+    }
+    const slots = Math.max(1, Math.min(4, Math.floor(L / 2.9)));
+    const doorSlot = front ? Math.min(slots - 1, Math.floor(r * slots)) : -1;
+    for (let f = 0; f < floors; f++) {
+      const y = g0 + 0.95 + f * 2.8;
+      for (let k = 0; k < slots; k++) {
+        const along = (k + 0.5) * (L / slots);
+        if (f === 0 && k === doorSlot) {
+          det.wallRect(a[0], a[1], ux, uz, n[0], n[1], along, 1.3, g0 - 0.1, g0 + 2.35, 0.03, cTrim);
+          det.wallRect(a[0], a[1], ux, uz, n[0], n[1], along, 1.0, g0, g0 + 2.15, 0.05, cDoor);
+          continue;
+        }
+        windowAt(a[0], a[1], ux, uz, n[0], n[1], along, y, slots === 1 ? 1.3 : 1.15, 1.25, true);
+      }
+    }
+  };
+
+  /** Techo a 4 aguas (hip) o a 2 aguas (gable) sobre un rectángulo (c, u, hu, hv) a la altura y. Devuelve la altura de cumbrera. */
+  const pitched = (c: P2, u: P2, hu: number, hv: number, y: number, hip: boolean, col: THREE.Color, wallCol: THREE.Color, chimney: boolean, rr: number) => {
+    // eje largo = u
+    let ux = u[0], uz = u[1];
+    if (hv > hu) { const t = hu; hu = hv; hv = t; const ox = ux; ux = -uz; uz = ox; }
+    const vx = -uz, vz = ux, o = 0.45;
+    const rh = Math.min(4.2, hv * (hip ? 0.72 : 0.78));
+    const P = (a: number, b: number, yy: number) => new THREE.Vector3(c[0] + ux * a + vx * b, yy, c[1] + uz * a + vz * b);
+    const A = hu + o, B = hv + o, yE = y - o * (rh / hv) * 0.9;
+    const half = hip ? Math.max(0, hu - hv) : A;
+    const r0 = P(-half, 0, y + rh), r1 = P(half, 0, y + rh);
+    const ruv = (p: THREE.Vector3): [number, number] => [(p.x * ux + p.z * uz) / 3.2, ((p.x * vx + p.z * vz) * 0 + p.y * 1.4) / 3.2];
+    const sideUv = (p: THREE.Vector3): [number, number] => [(p.x * ux + p.z * uz) / 3.2, (Math.abs((p.x - c[0]) * vx + (p.z - c[1]) * vz)) / 2.6];
+    roofs.poly([P(-A, -B, yE), P(A, -B, yE), r1, r0], new THREE.Vector3(vx, 3, vz).multiplyScalar(-1).setY(3), col, sideUv, 0.95);
+    roofs.poly([P(A, B, yE), P(-A, B, yE), r0, r1], new THREE.Vector3(vx, 3, vz).setY(3), col, sideUv, 1.0);
+    void ruv;
+    if (hip) {
+      const endUv = (p: THREE.Vector3): [number, number] => [(p.x * vx + p.z * vz) / 3.2, Math.abs((p.x - c[0]) * ux + (p.z - c[1]) * uz) / 2.6];
+      roofs.poly([P(A, -B, yE), P(A, B, yE), r1], new THREE.Vector3(ux, 2, uz), col, endUv, 0.9);
+      roofs.poly([P(-A, B, yE), P(-A, -B, yE), r0], new THREE.Vector3(-ux, 2, -uz), col, endUv, 0.9);
+    } else {
+      // hastiales del color de la pared
+      walls.poly([P(hu, -hv, y), P(hu, hv, y), P(hu, 0, y + rh - 0.05)], new THREE.Vector3(ux, 0, uz), wallCol, WUV);
+      walls.poly([P(-hu, hv, y), P(-hu, -hv, y), P(-hu, 0, y + rh - 0.05)], new THREE.Vector3(-ux, 0, -uz), wallCol, WUV);
+    }
+    if (chimney) {
+      const s = (rr - 0.5) * hu * 1.2, side = rr < 0.5 ? -1 : 1, off = side * hv * 0.35;
+      const p = P(s, off, 0);
+      const yTop = y + rh + 0.7, yBot = y + rh * (1 - Math.abs(off) / B) - 0.3;
+      walls.box(p.x, p.z, ux, uz, 0.38, 0.38, yBot, yTop, cTmp.copy(BRICKC).multiplyScalar(0.9), WUV);
+    }
+    return rh;
+  };
+
+  const BRICKC = new THREE.Color(BRICK[0]);
+  for (const rec of recs) {
+    const h = rec[0], minH = rec[1], kind = rec[2], flags = rec[3];
+    const raw = rec.slice(4);
+    const n = raw.length / 2;
+    if (n < 3) continue;
+    let pts: P2[] = []; for (let i = 0; i < n; i++) pts.push([raw[i * 2], raw[i * 2 + 1]]);
+    let cx = 0, cz = 0; for (const p of pts) { cx += p[0]; cz += p[1]; } cx /= n; cz /= n;
+    if (exclude(cx, cz)) continue;
+    const r1 = hash(cx, cz), r2 = hash(cz, cx), r3 = hash(cx * 1.7, cz * 0.3), r4 = hash(cz * 2.1 + 3, cx);
+    const procFront = (flags & 2) !== 0 && n === 4;
+    const annex = (flags & 4) !== 0;
+    const garden = (flags >> 8) & 31;
     const g0 = ground(cx, cz);
-    let gmin = g0;
-    for (let i = 0; i < n; i++) gmin = Math.min(gmin, ground(ring[i * 2], ring[i * 2 + 1]));
+    let gmin = g0; for (const p of pts) gmin = Math.min(gmin, ground(p[0], p[1]));
     const yb = minH > 0 ? g0 + minH : gmin - 1.0;
+    const isHouse = kind === 0 || (kind === 5 && h < 4);
+    // frente de las huellas procedurales (lado 0-1) antes de normalizar la orientación
+    let procN: P2 | null = null;
+    if (procFront) { const [a, , , d] = pts; const D = Math.hypot(d[0] - a[0], d[1] - a[1]) || 1; procN = [-(d[0] - a[0]) / D, -(d[1] - a[1]) / D]; }
+    // orientación de la huella: área negativa => normal izquierda (−dz, dx) hacia afuera
+    if (polyArea(pts) > 0 && !procFront) pts = pts.reverse();
+
+    if (isHouse) {
+      // ---------------- casa ----------------
+      const floors = h < 4.3 ? 1 : h < 7.6 ? 2 : 3;
+      const yt = g0 + h;
+      const brick = r1 < 0.2, bicolor = !brick && floors >= 2 && r1 > 0.86;
+      cWall.set(brick ? BRICK[Math.floor(r2 * BRICK.length)] : HOUSE_WALLS[Math.floor(r2 * HOUSE_WALLS.length)]);
+      const slate = r3 < 0.14;
+      cRoof.set(slate ? SLATE[Math.floor(r4 * SLATE.length)] : TILE[Math.floor(r4 * TILE.length)]).offsetHSL(0, (r2 - 0.5) * 0.08, (r1 - 0.5) * 0.06);
+      cShut.set(SHUTTERS[Math.floor(r3 * 7919 % 1 * SHUTTERS.length)]);
+      cDoor.set(r2 < 0.6 ? '#5a3a24' : r2 < 0.8 ? '#2f4a3a' : '#f1eee6');
+      // rectángulo de la casa: la huella procedural ya lo es; las de OSM, si se parecen a un rectángulo, se regularizan
+      let rect: { c: P2; u: P2; hu: number; hv: number } | null = null;
+      let front: P2 | null = null; // normal del frente
+      let ring = pts;
+      if (procFront) {
+        const [a, b, , d] = pts;
+        const L = Math.hypot(b[0] - a[0], b[1] - a[1]), D = Math.hypot(d[0] - a[0], d[1] - a[1]);
+        const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L;
+        const toBack: P2 = [(d[0] - a[0]) / D, (d[1] - a[1]) / D];
+        rect = { c: [cx, cz], u: [ux, uz], hu: L / 2, hv: D / 2 };
+        front = [-toBack[0], -toBack[1]];
+        // orden con área negativa para las paredes
+        ring = polyArea(pts) > 0 ? pts.slice().reverse() : pts;
+      } else {
+        const mr = minRect(pts);
+        const ratio = Math.abs(polyArea(pts)) / Math.max(1, mr.area);
+        if (mr.hu > 1.2 && mr.hv > 1.2 && Math.max(mr.hu, mr.hv) < 22) {
+          rect = { c: mr.c, u: mr.u, hu: mr.hu, hv: mr.hv };
+          if (ratio > 0.72) {
+            const [ux, uz] = mr.u, vx = -uz, vz = ux;
+            const C = (a: number, b: number): P2 => [mr.c[0] + ux * a + vx * b, mr.c[1] + uz * a + vz * b];
+            ring = [C(-mr.hu, -mr.hv), C(mr.hu, -mr.hv), C(mr.hu, mr.hv), C(-mr.hu, mr.hv)];
+            if (polyArea(ring) > 0) ring.reverse();
+          }
+          // frente: un lado largo, al azar
+          const long: P2 = mr.hu >= mr.hv ? [-mr.u[1], mr.u[0]] : [mr.u[0], mr.u[1]];
+          front = r3 < 0.5 ? long : [-long[0], -long[1]];
+        }
+      }
+      // paredes (con zócalo oscuro y planta baja de ladrillo en las bicolor)
+      const nn = ring.length;
+      for (let i = 0; i < nn; i++) {
+        const a = ring[i], b = ring[(i + 1) % nn];
+        const L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 0.05) continue;
+        const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L, nx = -uz, nz = ux;
+        const mid = L / 2;
+        if (bicolor) {
+          walls.wallRect(a[0], a[1], ux, uz, nx, nz, mid, L, yb, g0 + 2.8, 0, cTmp.set(BRICK[Math.floor(r3 * BRICK.length)]), WUV);
+          walls.wallRect(a[0], a[1], ux, uz, nx, nz, mid, L, g0 + 2.8, yt, 0, cWall, WUV);
+        } else walls.wallRect(a[0], a[1], ux, uz, nx, nz, mid, L, yb, yt, 0, cWall, WUV);
+        if (!low && minH <= 0) det.wallRect(a[0], a[1], ux, uz, nx, nz, mid, L + 0.02, yb, g0 + 0.45, 0.025, cTmp.copy(cWall).multiplyScalar(brick ? 0.75 : 0.66));
+        // ventanas / puerta / portón
+        const isFront = !!front && nx * front[0] + nz * front[1] > 0.7;
+        facade(a, b, [nx, nz], g0, annex ? 1 : floors, isFront, r2, annex && isFront && r4 < 0.75);
+      }
+      // techo
+      let ridge = 0;
+      if (annex && !(flags & 1)) {
+        // ala/garaje con terraza: losa + pretil
+        roofs.poly(ring.map((p) => new THREE.Vector3(p[0], yt, p[1])), UP, cTmp.set('#bdb7ad'), RUV);
+        for (let i = 0; i < nn; i++) {
+          const a = ring[i], b = ring[(i + 1) % nn]; const L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 0.05) continue;
+          const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L;
+          walls.wallRect(a[0], a[1], ux, uz, -uz, ux, L / 2, L, yt, yt + 0.6, 0, cWall, WUV);
+          walls.wallRect(a[0], a[1], ux, uz, uz, -ux, L / 2, L, yt, yt + 0.6, -0.15, cWall, WUV);
+        }
+        ridge = 0.6;
+      } else if (rect) {
+        ridge = pitched(rect.c, rect.u, rect.hu, rect.hv, yt, annex ? r1 < 0.3 : r3 > 0.45, cRoof, brick ? cTmp.copy(cWall) : cWall, !annex && r4 > 0.7, r1);
+      } else {
+        // huella rara: losa
+        roofs.poly(ring.map((p) => new THREE.Vector3(p[0], yt, p[1])), UP, cRoof, RUV);
+      }
+      // cerco al frente de la línea municipal (ligustro o muro bajo con reja)
+      if (procFront && front && garden >= 2 && !annex && rect) {
+        const [a, b] = pts;
+        const ux = rect.u[0], uz = rect.u[1];
+        const mx = (a[0] + b[0]) / 2 + front[0] * (garden - 0.35), mz = (a[1] + b[1]) / 2 + front[1] * (garden - 0.35);
+        const len = rect.hu * 2 + 3;
+        const gy = ground(mx, mz);
+        if (r1 < 0.62) det.box(mx, mz, ux, uz, len / 2, 0.35, gy - 0.2, gy + 1.15, cTmp.set(r2 < 0.5 ? '#3f6b2e' : '#4b7834'), [0, 0], !low);
+        else {
+          det.box(mx, mz, ux, uz, len / 2, 0.12, gy - 0.2, gy + 0.55, cTmp.copy(cWall), [0, 0], true);
+          if (!low) det.box(mx, mz, ux, uz, len / 2, 0.03, gy + 0.55, gy + 1.5, cDark, [0, 0], false);
+        }
+      }
+      solids.push({ ring: ring.flat(), top: yt, ridge });
+      continue;
+    }
+
+    // ---------------- departamentos, comercios, institucionales, galpones, iglesias ----------------
     const yt = g0 + h;
-    const isHouse = kind === 0 || kind === 5;
-    const wb = isHouse ? wallsH : wallsB;
-    const r1 = hash(cx, cz), r2 = hash(cz, cx);
-    const palette = isHouse ? HOUSE_WALLS : BUILDING_WALLS;
-    col.set(palette[Math.floor(r1 * palette.length)]);
-    col.offsetHSL(0, 0, (r2 - 0.5) * 0.06);
-    // paredes
-    let perim = r2 * FACADE_U;
-    for (let i = 0; i < n; i++) {
-      const j = (i + 1) % n;
-      const ax = ring[i * 2], az = ring[i * 2 + 1], bx = ring[j * 2], bz = ring[j * 2 + 1];
-      const L = Math.hypot(bx - ax, bz - az); if (L < 0.01) continue;
-      const nx = -(bz - az) / L, nz = (bx - ax) / L; // izquierda (afuera con A<0)
-      const u0 = perim / FACADE_U, u1 = (perim + L) / FACADE_U;
-      // con A<0, la normal izquierda (−dz, dx) apunta afuera
-      const v0 = (yb - g0) / FACADE_V, v1 = (yt - g0) / FACADE_V;
-      const a = wb.vert(ax, yb, az, nx, 0, nz, u0, v0, col, 0.82), b = wb.vert(bx, yb, bz, nx, 0, nz, u1, v0, col, 0.82);
-      const c = wb.vert(bx, yt, bz, nx, 0, nz, u1, v1, col), d = wb.vert(ax, yt, az, nx, 0, nz, u0, v1, col);
-      wb.idx.push(a, b, c, a, c, d);
-      // zócalo oscuro
-      if (!low && minH <= 0) {
-        const o = 0.03;
-        dcol.copy(col).multiplyScalar(0.62);
-        const za = detail.vert(ax + nx * o, yb, az + nz * o, nx, 0, nz, 0, 0, dcol), zb = detail.vert(bx + nx * o, yb, bz + nz * o, nx, 0, nz, 1, 0, dcol);
-        const zc = detail.vert(bx + nx * o, g0 + 0.55, bz + nz * o, nx, 0, nz, 1, 1, dcol), zd = detail.vert(ax + nx * o, g0 + 0.55, az + nz * o, nx, 0, nz, 0, 1, dcol);
-        detail.idx.push(za, zb, zc, za, zc, zd);
+    const apt = kind === 1 || kind === 4 || (kind === 2 && h > 9);
+    const shop = kind === 2 && h <= 9;
+    const ind = kind === 3;
+    cWall.set(ind ? INDUSTRIAL[Math.floor(r1 * INDUSTRIAL.length)] : kind === 4 ? (r1 < 0.5 ? BRICK[Math.floor(r2 * BRICK.length)] : PLASTER[Math.floor(r2 * PLASTER.length)]) : kind === 6 ? '#d9cfc2' : PLASTER[Math.floor(r1 * PLASTER.length)]);
+    const ring = polyArea(pts) > 0 ? pts.slice().reverse() : pts;
+    const nn = ring.length;
+    let perim = r2 * 6;
+    const parapet = !ind && !(flags & 1) ? 0.9 : 0;
+    // frentes de comercio: lado 0-1 (procedural) o los 2 lados más largos
+    const lens = ring.map((p, i) => { const q = ring[(i + 1) % nn]; return Math.hypot(q[0] - p[0], q[1] - p[1]); });
+    const longest = lens.map((l, i) => [l, i]).sort((a, b) => b[0] - a[0]).slice(0, 2).map((x) => x[1]);
+    for (let i = 0; i < nn; i++) {
+      const a = ring[i], b = ring[(i + 1) % nn];
+      const L = lens[i]; if (L < 0.05) continue;
+      const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L, nx = -uz, nz = ux;
+      const top = yt + parapet;
+      if (apt) {
+        // textura de departamentos (balcones) por encima de la planta baja
+        const u0 = perim / 6, u1 = (perim + L) / 6;
+        const P = (s: number, y: number) => new THREE.Vector3(a[0] + ux * s, y, a[1] + uz * s);
+        walls.poly([P(0, yb), P(L, yb), P(L, top), P(0, top)], new THREE.Vector3(nx, 0, nz), cWall,
+          (p) => [u0 + (u1 - u0) * (((p.x - a[0]) * ux + (p.z - a[1]) * uz) / L), (p.y - g0 - 0.2) / 6]);
+      } else walls.wallRect(a[0], a[1], ux, uz, nx, nz, L / 2, L, yb, top, 0, cWall, WUV);
+      if (parapet) walls.wallRect(a[0], a[1], ux, uz, -nx, -nz, L / 2, L, yt, top, 0.2, cWall, WUV); // cara interna del pretil
+      const storefront = shop && L > 4 && (procN ? nx * procN[0] + nz * procN[1] > 0.7 : longest.includes(i));
+      if (storefront && minH <= 0) {
+        det.wallRect(a[0], a[1], ux, uz, nx, nz, L / 2, L - 0.8, g0 + 0.3, g0 + 2.9, 0.04, cTmp.set('#34404a'));
+        // toldo inclinado
+        const ac = cTmp.set(AWNINGS[Math.floor(hash(cx + i, cz) * AWNINGS.length)]);
+        const P = (s: number, out: number, y: number) => new THREE.Vector3(a[0] + ux * s + nx * out, y, a[1] + uz * s + nz * out);
+        det.poly([P(0.4, 0.05, g0 + 3.35), P(L - 0.4, 0.05, g0 + 3.35), P(L - 0.4, 1.5, g0 + 2.75), P(0.4, 1.5, g0 + 2.75)], new THREE.Vector3(nx, 2, nz), ac, [0, 0]);
+        det.wallRect(a[0], a[1], ux, uz, nx, nz, L / 2, L - 0.8, g0 + 2.45, g0 + 2.75, 1.5, ac);
+        // ventanas arriba si hay primer piso
+        if (h > 6) for (let k = 0; k < Math.floor(L / 3); k++) windowAt(a[0], a[1], ux, uz, nx, nz, (k + 0.5) * (L / Math.floor(L / 3)), g0 + 4.0, 1.2, 1.3, false);
+      } else if ((shop || kind === 6) && L > 3 && !low) {
+        for (let k = 0; k < Math.floor(L / 3.5); k++) windowAt(a[0], a[1], ux, uz, nx, nz, (k + 0.5) * (L / Math.floor(L / 3.5)), g0 + 1.0, 1.1, 1.4, false);
       }
       perim += L;
     }
-    // techo
+    // techo: inclinado si se puede (iglesias, escuelas chicas), si no losa
     let ridge = 0;
-    if ((roof & 1) && n === 4) {
-      ridge = hipRoof(ring, yt, roofT, col.set(ROOF_TILE[Math.floor(r2 * ROOF_TILE.length)]));
-    }
-    if (!ridge) {
-      col.set(ROOF_FLAT[Math.floor(r2 * ROOF_FLAT.length)]);
-      const contour: THREE.Vector2[] = [];
-      for (let i = 0; i < n; i++) contour.push(new THREE.Vector2(ring[i * 2], ring[i * 2 + 1]));
-      const tris = THREE.ShapeUtils.triangulateShape(contour, []);
-      const base = roofF.pos.length / 3;
-      for (let i = 0; i < n; i++) roofF.vert(ring[i * 2], yt, ring[i * 2 + 1], 0, 1, 0, ring[i * 2] / 8, ring[i * 2 + 1] / 8, col);
-      for (const t of tris) {
-        // normal hacia arriba: (b-a)x(c-a).y > 0
-        const [ia, ib, ic] = t;
-        const cr = (contour[ib].y - contour[ia].y) * (contour[ic].x - contour[ia].x) - (contour[ib].x - contour[ia].x) * (contour[ic].y - contour[ia].y);
-        if (cr > 0) roofF.idx.push(base + ia, base + ib, base + ic); else roofF.idx.push(base + ia, base + ic, base + ib);
+    if ((flags & 1) && nn >= 4) {
+      const mr = minRect(pts);
+      if (Math.min(mr.hu, mr.hv) > 1.5 && Math.min(mr.hu, mr.hv) < 14) {
+        cRoof.set(kind === 6 ? SLATE[0] : TILE[Math.floor(r4 * TILE.length)]);
+        ridge = pitched(mr.c, mr.u, mr.hu, mr.hv, yt, true, cRoof, cWall, false, r1);
       }
     }
-    solids.push({ ring, top: yt, ridge });
+    if (!ridge) {
+      const contour = ring.map((p) => new THREE.Vector2(p[0], p[1]));
+      const tris = THREE.ShapeUtils.triangulateShape(contour, []);
+      cRoof.set(ind ? '#a9a6a0' : '#bdb8ae').offsetHSL(0, 0, (r3 - 0.5) * 0.08);
+      const base = roofs.b.pos.length / 3;
+      for (const p of ring) roofs.b.vert(p[0], yt, p[1], 0, 1, 0, RUV[0], RUV[1], cRoof);
+      for (const t of tris) {
+        const [ia, ib, ic] = t;
+        const cr = (contour[ib].y - contour[ia].y) * (contour[ic].x - contour[ia].x) - (contour[ib].x - contour[ia].x) * (contour[ic].y - contour[ia].y);
+        if (cr > 0) roofs.b.idx.push(base + ia, base + ib, base + ic); else roofs.b.idx.push(base + ia, base + ic, base + ib);
+      }
+      // tanque de agua en terrazas de departamentos
+      if (apt && !low && h > 9) { const mr = minRect(pts); walls.box(mr.c[0], mr.c[1], mr.u[0], mr.u[1], 1.2, 1.0, yt, yt + 1.8, cTmp.set('#d6d2ca'), WUV); }
+      ridge = parapet;
+    }
+    solids.push({ ring: ring.flat(), top: yt, ridge });
   }
   const meshes: THREE.Mesh[] = [];
-  const add = (gb: GeoBuf, m: THREE.Material) => { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.castShadow = true; me.receiveShadow = true; meshes.push(me); } };
-  add(wallsH, mats.wallHouse); if (!low) add(wallsB, mats.wallBuilding); add(roofF, mats.roofFlat); if (!low) add(roofT, mats.roofTile);
-  add(detail, mats.detail);
-  if (meshes.length && detail.idx.length) meshes[meshes.length - 1].userData.near = 1;
+  const add = (gb: GeoBuf, m: THREE.Material, near = false) => { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.castShadow = true; me.receiveShadow = true; if (near) me.userData.near = 1; meshes.push(me); } };
+  add(walls.b, mats.wallHouse); add(roofs.b, mats.roofTile); add(det.b, mats.detail, true);
   return { meshes, solids };
-}
-
-/** Techo a cuatro aguas sobre un cuadrilátero. Devuelve la altura de cumbrera (0 si no aplica). */
-function hipRoof(ring: number[], y: number, gb: GeoBuf, col: THREE.Color): number {
-  const P = [0, 1, 2, 3].map((i) => new THREE.Vector3(ring[i * 2], y, ring[i * 2 + 1]));
-  // si el lado 0-1 es corto, rotamos para que 0-1 sea largo
-  if (P[0].distanceTo(P[1]) < P[1].distanceTo(P[2])) P.push(P.shift()!);
-  const L = (P[0].distanceTo(P[1]) + P[2].distanceTo(P[3])) / 2;
-  const W = (P[1].distanceTo(P[2]) + P[3].distanceTo(P[0])) / 2;
-  if (W < 3 || W > 18) return 0;
-  // overhang leve
-  const c = P.reduce((a, p) => a.add(p), new THREE.Vector3()).multiplyScalar(0.25);
-  for (const p of P) { const d = p.clone().sub(c); d.y = 0; p.addScaledVector(d.normalize(), 0.45); }
-  const rh = W * 0.36;
-  const u = P[1].clone().sub(P[0]); u.y = 0; u.normalize();
-  const half = Math.max(0, L / 2 - W / 2);
-  const r0 = c.clone().addScaledVector(u, -half); r0.y = y + rh;
-  const r1 = c.clone().addScaledVector(u, half); r1.y = y + rh;
-  const face = (pts: THREE.Vector3[]) => {
-    const nrm = new THREE.Vector3().subVectors(pts[1], pts[0]).cross(new THREE.Vector3().subVectors(pts[2], pts[0])).normalize();
-    if (nrm.y < 0) { pts.reverse(); nrm.negate(); }
-    const e = new THREE.Vector3().subVectors(pts[1], pts[0]).setY(0).normalize();
-    const base = gb.pos.length / 3;
-    for (const p of pts) {
-      const uu = (p.x * e.x + p.z * e.z) / 3, vv = (p.y - y) * 1.7 / 3;
-      gb.vert(p.x, p.y, p.z, nrm.x, nrm.y, nrm.z, uu, vv, col, 0.92 + 0.08 * nrm.y);
-    }
-    for (let k = 1; k + 1 < pts.length; k++) gb.idx.push(base, base + k, base + k + 1);
-  };
-  face([P[0], P[1], r1, r0]);
-  face([P[1], P[2], r1]);
-  face([P[2], P[3], r0, r1]);
-  face([P[3], P[0], r0]);
-  return rh;
 }
 
 // ------------------ calles ------------------

@@ -206,3 +206,56 @@ export function grassTexture(): THREE.CanvasTexture {
   noise(g, W, W, 12, 8);
   return tex(c, true, 16);
 }
+
+/**
+ * Fachada de departamentos (blanca: el color lo pone el vértice). Tile de 6×6 m = 2 pisos × 2 módulos de 3 m:
+ * ventanal con persiana, balcón con losa y baranda. La franja u∈[0, 0.05] es pared lisa en todo el alto
+ * (las casas usan ahí una UV constante = revoque liso, así todo comparte un material).
+ */
+export const PLAIN_WALL_UV: [number, number] = [0.025, 0.25];
+export function apartmentFacadeTexture(): THREE.CanvasTexture {
+  const W = 256, H = 256; const px = W / 6;
+  const [c, g] = canvas(W, H);
+  g.fillStyle = '#f2f0ec'; g.fillRect(0, 0, W, H);
+  noise(g, W, H, 10, 2);
+  const Y = (m: number) => H - m * px;
+  for (let f = 0; f < 2; f++) {
+    const b = f * 3;
+    for (const cx of [1.5, 4.5]) {
+      const ww = 1.5, x0 = (cx - ww / 2) * px, x1 = (cx + ww / 2) * px;
+      // ventanal (puerta-ventana) con persiana de enrollar
+      const y0 = Y(b + 2.35), y1 = Y(b + 0.05);
+      g.fillStyle = '#e9e6e0'; g.fillRect(x0 - 3, y0 - 3, x1 - x0 + 6, y1 - y0 + 3);
+      const gr = g.createLinearGradient(0, y0, 0, y1); gr.addColorStop(0, '#6d8296'); gr.addColorStop(1, '#27313b');
+      g.fillStyle = gr; g.fillRect(x0, y0, x1 - x0, y1 - y0);
+      const ph = (y1 - y0) * (0.15 + rnd() * 0.45);
+      g.fillStyle = rnd() < 0.5 ? '#d9d4ca' : '#8a6a4e'; g.fillRect(x0, y0, x1 - x0, ph);
+      g.fillStyle = 'rgba(0,0,0,0.2)'; for (let yy = y0 + 3; yy < y0 + ph; yy += 4) g.fillRect(x0, yy, x1 - x0, 1);
+      // balcón: losa + baranda (no toca la franja lisa del borde)
+      const bx0 = (cx - 1.2) * px, bx1 = (cx + 1.2) * px;
+      g.fillStyle = 'rgba(60,60,60,0.25)'; g.fillRect(bx0, Y(b + 0.05), bx1 - bx0, 0.25 * px); // sombra de la losa
+      g.fillStyle = '#d8d6d2'; g.fillRect(bx0, Y(b + 0.12), bx1 - bx0, 0.14 * px);
+      g.fillStyle = '#3a3d40'; g.fillRect(bx0, Y(b + 1.05), bx1 - bx0, 3);
+      for (let x = bx0; x <= bx1; x += 6) g.fillRect(x, Y(b + 1.05), 1.5, 0.93 * px);
+    }
+  }
+  return tex(c);
+}
+
+/** Tejas claras en escala de grises (el color de cada techo va por vértice). La zona v∈[0.9,1] u∈[0,0.1] es lisa. */
+export const PLAIN_ROOF_UV: [number, number] = [0.04, 0.96];
+export function roofTileGreyTexture(): THREE.CanvasTexture {
+  const W = 256; const [c, g] = canvas(W, W);
+  g.fillStyle = '#e6e6e6'; g.fillRect(0, 0, W, W);
+  const rows = 16, cols = 12;
+  for (let r = 0; r < rows; r++) for (let k = 0; k < cols; k++) {
+    const x = (k + (r % 2) * 0.5) * (W / cols), y = r * (W / rows);
+    const l = 0.86 + rnd() * 0.2;
+    g.fillStyle = `rgb(${232 * l | 0},${232 * l | 0},${232 * l | 0})`;
+    g.beginPath(); g.ellipse(x, y + W / rows * 0.6, W / cols * 0.48, W / rows * 0.6, 0, 0, Math.PI); g.fill();
+    g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(x - W / cols * 0.5, y + W / rows - 2, W / cols, 2);
+  }
+  noise(g, W, W, 10, 2);
+  g.fillStyle = '#e0e0e0'; g.fillRect(0, 0, W * 0.1, W * 0.1); // zona lisa (techos planos y chimeneas)
+  return tex(c);
+}
