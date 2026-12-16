@@ -1,17 +1,19 @@
+// La protagonista es Almendrita (4 años, no lee: todo con íconos, fotos y voz). Sus fotos: carpeta 'almendrita' o 'nena' -> public/faces/nena.png
 // Personajes. Las caras van en public/faces/<id>.png (recortadas, fondo transparente).
 // Si falta el archivo, se usa una cara dibujada de reemplazo.
 export interface CharacterDef { id: string; name: string; role: 'player' | 'npc'; heightM: number; shirt: string; pants: string;
+  /** Cómo le dice la protagonista (para misiones y globitos): 'papá', 'mamá'... */
+  label?: string;
   /** id del landmark de su casa (lo provee el mundo). Si está, el personaje anda por ahí cerca. */
   home?: string;
   /** 'roam' = corre por toda la ciudad sin casa fija */
   behavior?: 'home' | 'roam'; }
 
 export const CHARACTERS: CharacterDef[] = [
-  { id: 'nena', name: 'La protagonista', role: 'player', heightM: 1.25, shirt: '#ff6fa8', pants: '#3b5bdb' },
-  { id: 'tom', name: 'Tom', role: 'npc', heightM: 1.8, shirt: '#2f9e44', pants: '#343a40', home: 'casa-tom', behavior: 'home' },
-  { id: 'barbara', name: 'Barbara', role: 'npc', heightM: 1.65, shirt: '#e8590c', pants: '#495057', home: 'casa-barbara', behavior: 'home' },
-  { id: 'almendrita', name: 'Almendrita', role: 'npc', heightM: 1.3, shirt: '#ae3ec9', pants: '#1c7ed6', behavior: 'roam' },
-  { id: 'giuli', name: 'Giuli', role: 'npc', heightM: 1.65, shirt: '#0ca678', pants: '#5c4033', home: 'casa-giuli', behavior: 'home' },
+  { id: 'nena', name: 'Almendrita', role: 'player', heightM: 1.05, shirt: '#ff6fa8', pants: '#3b5bdb' },
+  { id: 'tom', name: 'Tom', label: 'papá', role: 'npc', heightM: 1.8, shirt: '#2f9e44', pants: '#343a40', home: 'casa-tom', behavior: 'home' },
+  { id: 'barbara', name: 'Barbara', label: 'Barbara', role: 'npc', heightM: 1.65, shirt: '#e8590c', pants: '#495057', home: 'casa-barbara', behavior: 'home' },
+  { id: 'giuli', name: 'Giuli', label: 'mamá', role: 'npc', heightM: 1.65, shirt: '#0ca678', pants: '#5c4033', home: 'casa-giuli', behavior: 'home' },
 ];
 
 /** Token gratuito de Cesium ion (opcional). Con él se cargan las teselas fotorrealistas 3D. Sin él, mapa satelital + edificios OSM. */
