@@ -128,7 +128,7 @@ export function getNpcPositions(): { id: string; name: string; x: number; z: num
 
 /** Solo para el banco de pruebas. */
 export const debugNpcs = {
-  place: (_id: string, _x: number, _z: number) => {},
+  place: (_id: string, _x: number, _z: number, _h?: number) => {},
   list: () => [] as { id: string; state: string; x: number; y: number; z: number; h: number; bubble: boolean; vis: boolean }[],
   said: [] as { t: number; id: string; text: string }[],
   paused: false,
@@ -528,7 +528,7 @@ export function createCharactersImpl(): CharactersApi {
       npcs.push(...all);
       familyRegistry.length = 0;
       familyRegistry.push(...all.filter((n) => n.family));
-      debugNpcs.place = (id, x, z) => { const n = npcs.find((q) => q.look.id === id); if (n) { placeAt(n, x, z); n.heading = 0; } };
+      debugNpcs.place = (id, x, z, h) => { const n = npcs.find((q) => q.look.id === id); if (n) { placeAt(n, x, z); n.heading = h ?? 0; n.state = 'pause'; n.stateT = 999; } };
       if (import.meta.env.DEV) {
         // solo en dev: para pruebas automáticas en el juego real (el render por software es muy lento)
         (window as unknown as Record<string, unknown>).__chars = { ctx, debug: debugNpcs, step: (dt: number, k: number) => { const pz = debugNpcs.paused; debugNpcs.paused = false; for (let i = 0; i < k; i++) api.update(dt); debugNpcs.paused = pz; } };

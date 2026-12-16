@@ -5,6 +5,9 @@
 - Detección de caras (pipeline offline `scripts/faces/`): MediaPipe FaceLandmarker (Apache 2.0), OpenCV (Apache 2.0).
   El modelo se descarga al usarlo; no se incluye en el repo.
 - Caras: fotos de la familia, procesadas localmente (las originales nunca se suben).
+- Cabezas 3D de la familia (`public/faces/<id>.head.json/.jpg`, `scripts/faces/cabezas_3d.py`): relieve de la cara con los
+  puntos 3D de MediaPipe FaceLandmarker y la topología de triángulos del FaceMesh de MediaPipe (Apache 2.0); cráneo,
+  orejas, pelo y barba generados por código (`src/characters/head3d.ts`).
 
 ## Jugador
 - `public/models/Stork.glb` — modelo "Stork" de los ejemplos de three.js (https://threejs.org/examples/models/gltf/Stork.glb), creado por mirada.com para "ro.me", distribuido con three.js bajo licencia MIT. Se recolorea y reproporciona en tiempo de ejecución como águila (src/player/eagle.ts).

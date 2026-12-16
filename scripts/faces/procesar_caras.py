@@ -91,15 +91,17 @@ class Detector:
         out = []
         for i, lms in enumerate(res.face_landmarks):
             P = np.array([(l.x * w, l.y * h) for l in lms])
+            P3 = np.array([(l.x * w, l.y * h, l.z * w) for l in lms])  # 3D (z con la escala de x), para cabezas_3d.py
             a, b = P[EYE_A].mean(0), P[EYE_B].mean(0)
             x0, y0 = P.min(0)
             x1, y1 = P.max(0)
             yaw = pitch = 0.0
+            R = np.eye(3)
             if res.facial_transformation_matrixes:
                 R = np.array(res.facial_transformation_matrixes[i])[:3, :3]
                 yaw = math.degrees(math.atan2(R[0, 2], R[2, 2]))
                 pitch = math.degrees(math.asin(-max(-1, min(1, R[1, 2]))))
-            out.append(dict(lm=P, box=(x0, y0, x1 - x0, y1 - y0), le=tuple(a), re=tuple(b), nose=tuple(P[NOSE]),
+            out.append(dict(lm=P, lm3=P3, R=R, box=(x0, y0, x1 - x0, y1 - y0), le=tuple(a), re=tuple(b), nose=tuple(P[NOSE]),
                             ml=tuple(P[MOUTH_L]), mr=tuple(P[MOUTH_R]), conf=0.95, yaw=yaw, pitch=pitch))
         return out
 
@@ -125,6 +127,7 @@ class Detector:
                         for k in ("le", "re", "nose", "ml", "mr"):
                             f[k] = tr(f[k])
                         f["lm"] = f["lm"] / 2 + np.array([x, y])
+                        f["lm3"] = f["lm3"] / 2 + np.array([x, y, 0])
                     return faces
             return []
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)

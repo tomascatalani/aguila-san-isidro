@@ -36,3 +36,17 @@ El id de la carpeta tiene que coincidir con `CHARACTERS` de `src/core/config.ts`
 - Ideal: de frente, mirando a cámara, buena luz, sin anteojos de sol, la cara grande (selfie o retrato).
 - Poner 3–10 fotos por persona; el script elige sola la mejor. Si elige mal, dejá solo la que te gusta.
 - Después de generar, ajustar pelo (color/estilo), barba y piel en `src/characters/styles.ts` (`FAMILY`) para que combine.
+
+## Cabezas 3D (`cabezas_3d.py`)
+Genera `public/faces/<id>.head.json` (malla de la cara: vértices, UV, triángulos, contorno) + `<id>.head.jpg` (textura 512 px).
+```bash
+python3 scripts/faces/cabezas_3d.py --ids tom --preview /tmp/prev      # una persona; mirar /tmp/prev/tom-head.jpg
+python3 scripts/faces/cabezas_3d.py --ids nena --foto IMG_2972.jpg      # forzar la foto de la textura
+python3 scripts/faces/cabezas_3d.py --ids giuli --z 0.85                # cara menos profunda (más suave)
+```
+- Usa TODAS las fotos de la carpeta: la geometría es el promedio de las frontales y nítidas (puntaje ≥ 0.3,
+  frontal ≥ 0.45), llevadas a pose de frente; la textura sale de la mejor foto frontal (UV = posición de cada punto
+  en esa foto). Más fotos de frente = relieve más limpio.
+- Luz pareja entre personas y piel lisa alrededor del óvalo (el cráneo del juego se suelda ahí sin costura).
+- Cráneo, orejas, pelo (forma por persona en `HAIR` de `src/characters/head3d.ts`) y barba se arman en el juego.
+- Si falta el `.head.json`, el juego usa la figurita `<id>.png` (y si tampoco está, la cara dibujada).

@@ -8,6 +8,7 @@
 import * as THREE from 'three';
 import type { HumanoidAnim, HumanoidRig } from '../core/types';
 import { FACE, loadFace } from './face';
+import { buildHead3D, loadHeadAsset } from './head3d';
 import type { HairStyle, Look } from './styles';
 
 /** Rig con extras que usan los NPC (no forman parte del contrato). */
@@ -233,10 +234,16 @@ const STATES: HumanoidAnim[] = ['idle', 'walk', 'run', 'jump', 'fall', 'wave'];
 export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?: number } = {}): Promise<HumanoidRigEx> {
   const shadows = opts.shadows ?? true;
   const face = await loadFace(look.id, look.skin, look.photo, opts.seed ?? 0);
+  // cabeza 3D con la cara real (si está el asset de scripts/faces/cabezas_3d.py)
+  const head3 = look.photo ? await loadHeadAsset(look.id) : null;
   const D = dims(look);
   // piel: la muestreada de la foto (si es B/N o de color raro, la de styles.ts)
-  const skin = face.skin ?? new THREE.Color(look.skin);
-  const shirt = new THREE.Color(look.shirt), pants = new THREE.Color(look.pants);
+  const skin = head3
+    ? new THREE.Color().setRGB(head3.data.skin[0] / 255, head3.data.skin[1] / 255, head3.data.skin[2] / 255, THREE.SRGBColorSpace)
+    : face.skin ?? new THREE.Color(look.skin);
+  // vestido: el "torso" y las mangas van del color del vestido; bajo la pollera, piernas de piel
+  const shirt = new THREE.Color(look.dress?.color ?? look.shirt);
+  const pants = look.dress ? skin.clone() : new THREE.Color(look.pants);
   const shoes = new THREE.Color(look.shoes), hair = new THREE.Color(look.hair);
   const tie = new THREE.Color(look.shirt).offsetHSL(0, 0.1, 0.1);
 
@@ -305,6 +312,33 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
     const t = THREE.MathUtils.smoothstep(p.y, D.leg + 0.22 * D.torso, D.leg + 0.5 * D.torso);
     return [bi(bHips), bi(bChest), t];
   });
+  // cuello de la remera / vestido
+  {
+    const col = new THREE.TorusGeometry(D.rNeck * 1.35, D.rNeck * 0.26, 6, 18);
+    col.rotateX(Math.PI / 2);
+    col.scale(1, 1, 0.95);
+    B.add(col, M().makeTranslation(0, D.leg + 0.965 * D.torso, 0), solid(look.dress ? new THREE.Color('#ffffff') : shirt.clone().multiplyScalar(0.78)), rigid(bChest));
+  }
+  if (look.dress) {
+    // pollera acampanada hasta la rodilla + cinta en la cintura
+    const yW = D.leg + 0.26 * D.torso, yHem = J.kn[0].y + 0.03 * D.H;
+    // perfil de abajo hacia arriba (así las caras miran hacia afuera)
+    const skirt = new THREE.LatheGeometry([
+      new THREE.Vector2(D.hipR * 1.45, yHem + 0.01 * D.H),
+      new THREE.Vector2(D.hipR * 1.62, yHem),
+      new THREE.Vector2(D.hipR * 1.5, yHem + (D.leg - yHem) * 0.35),
+      new THREE.Vector2(D.hipR * 1.18, D.leg),
+      new THREE.Vector2(D.waistR * 1.03, yW),
+    ], 22);
+    skirt.scale(1, 1, D.depth * 1.15);
+    skirt.computeVertexNormals();
+    mergeSeam(skirt);
+    B.add(skirt, M(), solid(shirt), rigid(bHips));
+    const sash = new THREE.TorusGeometry(D.waistR * 1.04, 0.012 * D.H, 6, 22);
+    sash.rotateX(Math.PI / 2);
+    sash.scale(1, 1, D.depth);
+    B.add(sash, M().makeTranslation(0, yW + 0.008 * D.H, 0), solid(new THREE.Color(look.dress.sash)), rigid(bHips));
+  }
   // cuello
   B.add(capsule(D.rNeck, D.rNeck * 0.95, D.neck + D.ry * 0.5, 10), M().makeTranslation(0, J.neck.y - D.neck * 0.6, 0), solid(skin), (p) => {
     const t = THREE.MathUtils.smoothstep(p.y, J.neck.y, J.head.y);
@@ -319,7 +353,10 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
       (p) => (p.y > J.kn[i].y - 0.02 * D.H ? pants : legCol), (p) => [bi(bUL[i]), bi(bLL[i]), kneeT(p)]);
     // zapatilla: elipsoide alargado hacia adelante (-Z), apoyado en y=0
     const fl = D.footL, fh = D.ankle * 1.25, fw = D.rShin * 1.25;
-    B.add(new THREE.SphereGeometry(1, 14, 10), M().compose(V(J.an[i].x, fh * 0.55, -fl * 0.28), new THREE.Quaternion(), V(fw, fh * 0.62, fl * 0.55)), solid(shoes), rigid(bFt[i]));
+    B.add(new THREE.SphereGeometry(1, 14, 10), M().compose(V(J.an[i].x, fh * 0.62, -fl * 0.28), new THREE.Quaternion(), V(fw, fh * 0.6, fl * 0.55)), solid(shoes), rigid(bFt[i]));
+    // suela de zapatilla (blanca; gris claro si la zapatilla ya es blanca)
+    const sole = shoes.getHSL({ h: 0, s: 0, l: 0 }).l > 0.85 ? new THREE.Color('#ced4da') : new THREE.Color('#f1f3f5');
+    B.add(new THREE.SphereGeometry(1, 14, 8), M().compose(V(J.an[i].x, fh * 0.2, -fl * 0.29), new THREE.Quaternion(), V(fw * 1.07, fh * 0.24, fl * 0.6)), solid(sole), rigid(bFt[i]));
     // brazos
     const sleeve = look.sleeves === 'long';
     const elbowT = (p: THREE.Vector3) => 1 - THREE.MathUtils.smoothstep(p.y, J.el[i].y - D.rUpArm * 0.6, J.el[i].y + D.rUpArm * 0.6);
@@ -331,7 +368,17 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
       // manga corta: anillo un poco más ancho
       B.add(capsule(D.rUpArm * 1.16, D.rUpArm * 1.2, D.upArm * 0.42), segMatrix(V(J.sh[i].x, cutY, 0), J.sh[i]), solid(shirt), rigid(bUA[i]));
     }
-    B.add(new THREE.SphereGeometry(1, 12, 10), M().compose(V(J.wr[i].x, J.wr[i].y - D.hand * 0.75, 0), new THREE.Quaternion(), V(D.hand * 0.75, D.hand * 1.05, D.hand * 0.85)), solid(skin), rigid(bHand[i]));
+    // mano tipo manopla (palma achatada) + pulgar hacia adelante
+    const sx = i === 0 ? -1 : 1;
+    B.add(new THREE.SphereGeometry(1, 12, 10), M().compose(V(J.wr[i].x, J.wr[i].y - D.hand * 0.85, 0), new THREE.Quaternion(), V(D.hand * 0.6, D.hand * 1.12, D.hand * 0.88)), solid(skin), rigid(bHand[i]));
+    B.add(new THREE.SphereGeometry(1, 8, 6), M().compose(V(J.wr[i].x - sx * D.hand * 0.12, J.wr[i].y - D.hand * 0.55, -D.hand * 0.72),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.6, 0, sx * 0.2)), V(D.hand * 0.3, D.hand * 0.52, D.hand * 0.3)), solid(skin), rigid(bHand[i]));
+    if (!sleeve) {
+      // dobladillo de la manga
+      const hem = new THREE.TorusGeometry(D.rUpArm * 1.18, D.rUpArm * 0.16, 5, 14);
+      hem.rotateX(Math.PI / 2);
+      B.add(hem, segMatrix(V(J.sh[i].x, cutY, 0), J.sh[i]), solid(shirt.clone().multiplyScalar(0.82)), rigid(bUA[i]));
+    }
   }
   // cabeza: elipsoide con el frente aplanado para apoyar la "figurita"
   const C = V(0, J.head.y + D.ry * 0.86, 0);
@@ -349,11 +396,11 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
     headG.computeVertexNormals();
   }
   const headM = M().compose(C, new THREE.Quaternion(), V(D.rx, D.ry, D.rz));
-  B.add(headG, headM, solid(skin), rigid(bHead));
-  for (const s of [-1, 1]) {
+  if (!head3) B.add(headG, headM, solid(skin), rigid(bHead));
+  if (!head3) for (const s of [-1, 1]) {
     B.add(new THREE.SphereGeometry(1, 10, 8), headM.clone().multiply(ellipsoidM(V(s * 0.98, -0.06, 0.08), 0.13, 0.22, 0.16)), solid(skin), rigid(bHead));
   }
-  for (const part of hairParts(look.hairStyle, look.beard)) {
+  if (!head3) for (const part of hairParts(look.hairStyle, look.beard)) {
     // aplicar el mismo aplanado del frente que la cabeza (el pelo/barba no tapan la figurita)
     const g = part.g.clone().applyMatrix4(part.m);
     const p = g.getAttribute('position');
@@ -376,8 +423,20 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
   body.bind(new THREE.Skeleton(bones));
   body.boundingSphere = new THREE.Sphere(V(0, D.H * 0.5, 0), D.H * 0.85);
 
+  // --- cabeza 3D (hija del hueso head): el mentón apoyado arriba del cuello, el cráneo sobre la nuca
+  let topY = look.heightM;
+  if (head3) {
+    const h = buildHead3D(look.id, head3, 1, shadows);
+    // cabezón simpático: la cara (mentón a frente) ocupa lo mismo que la figurita grande de antes, un poco más
+    const k = ((look.build === 'kid' ? 1.62 : 1.72) * D.ry) / h.faceHeight;
+    const target = h.height * k;
+    h.group.scale.setScalar(k);
+    h.group.position.set(0, C.y - 0.93 * D.ry - J.head.y, -0.06 * D.ry);
+    bHead.add(h.group);
+    topY = C.y - 0.93 * D.ry + target;
+  }
   // --- cara "figurita": disco apenas curvo pegado al frente de la cabeza (hijo del hueso head)
-  {
+  if (!head3) {
     const k = ((look.build === 'kid' ? 1.68 : 1.58) * D.ry) / (FACE.chinY - FACE.browY); // metros por píxel de textura
     const size = FACE.size * k;
     const chinY = C.y - 0.93 * D.ry;
@@ -513,8 +572,8 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
   const rig: HumanoidRigEx = {
     root,
     look,
-    hasPhoto: face.photo,
-    get topY() { return look.heightM; },
+    hasPhoto: face.photo || !!head3,
+    get topY() { return topY; },
     lookUp: 0,
     setAnim(a: HumanoidAnim) { anim = a; },
     setSpeed(v: number) { speed = Math.max(0, v); },
