@@ -537,6 +537,16 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
     h.group.position.set(0, C.y - 0.93 * D.ry - J.head.y, -0.06 * D.ry);
     bHead.add(h.group);
     topY = C.y - 0.93 * D.ry + target;
+    // cuello con el mismo material que el cráneo (mismo tono que la cara): tapa el del cuerpo
+    const chinRel = C.y - 0.93 * D.ry - J.head.y;
+    const yTop = chinRel + D.ry * 0.55, yBot = J.neck.y - J.head.y - D.neck * 0.35;
+    const ng = new THREE.CylinderGeometry(D.rNeck * 1.08, D.rNeck * 1.14, yTop - yBot, 14, 1, true);
+    ng.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(ng.getAttribute('position').count * 3).fill(1), 3));
+    const neck = new THREE.Mesh(ng, h.skinMat);
+    neck.position.set(0, (yTop + yBot) / 2, 0);
+    neck.castShadow = shadows;
+    neck.name = 'neck3d';
+    bHead.add(neck);
   }
   // --- cara "figurita": disco apenas curvo pegado al frente de la cabeza (hijo del hueso head)
   if (!head3) {

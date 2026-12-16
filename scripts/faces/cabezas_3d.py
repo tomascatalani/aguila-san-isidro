@@ -103,20 +103,110 @@ EYE_RINGS = ([33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160,
              [263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388, 466])
 
 
-def kid_shape(V: np.ndarray) -> np.ndarray:
-    """Leve deformación infantil: frente más alta, mentón más corto, cara más redonda y ojos un poco más grandes."""
+def bigger_eyes(V: np.ndarray, f: float) -> np.ndarray:
+    """Agranda la zona de cada ojo (con caída suave hacia afuera): mirada más abierta y tierna."""
+    V = V.copy()
+    for ring in EYE_RINGS:
+        c = V[ring].mean(0)
+        r = np.linalg.norm(V[ring, :2] - c[:2], axis=1).max()
+        d = np.linalg.norm(V[:, :2] - c[:2], axis=1)
+        w = np.clip(1 - (d - r) / (r * 1.2), 0, 1) ** 1.5
+        V[:, :2] = V[:, :2] + (V[:, :2] - c[:2]) * (f - 1) * w[:, None]
+    return V
+
+
+def kid_shape(V: np.ndarray, k: float = 1.0) -> np.ndarray:
+    """Leve deformación infantil (k = intensidad): frente más alta, mentón más corto, cara más redonda, ojos +8 %."""
     V = V.copy()
     eye_y = (V[pc.EYE_A].mean(0)[1] + V[pc.EYE_B].mean(0)[1]) / 2
     y = V[:, 1] - eye_y
-    V[:, 1] = eye_y + np.where(y > 0, y * 1.07, y * 0.9)
+    V[:, 1] = eye_y + np.where(y > 0, y * (1 + 0.07 * k), y * (1 - 0.1 * k))
     low = np.clip(-y / max(1e-6, -y.min()), 0, 1)
-    V[:, 0] *= 1 + 0.07 * np.sin(low * np.pi)  # cachetes
+    V[:, 0] *= 1 + 0.07 * k * np.sin(low * np.pi)  # cachetes
     for ring in EYE_RINGS:
         c = V[ring].mean(0)
         for i in set(ring) | {i for i in range(len(V)) if np.linalg.norm(V[i, :2] - c[:2]) < 0.28}:
             d = V[i] - c
-            V[i, :2] = c[:2] + d[:2] * 1.08
+            V[i, :2] = c[:2] + d[:2] * (1 + 0.08 * k)
     return V
+
+
+MIDLINE = [10, 151, 9, 8, 168, 6, 197, 195, 5, 4, 1, 19, 94, 2, 164, 0, 11, 12, 13, 14, 15, 16, 17, 18, 200, 199, 175, 152]
+LIPS = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185]
+
+
+def symmetrize(V: np.ndarray, k: float) -> np.ndarray:
+    """Promedia la malla con su espejo (k = 0..1): saca torceduras de la foto (cabeza ladeada, mueca de un lado)."""
+    cx = V[MIDLINE, 0].mean()
+    M = V.copy()
+    M[:, 0] = 2 * cx - M[:, 0]
+    # pareja de cada punto = el más cercano a su espejo
+    d = ((V[:, None, :] - M[None, :, :]) ** 2).sum(-1)
+    pair = d.argmin(0)
+    Vs = (V + M[pair]) / 2
+    return V * (1 - k) + Vs * k
+
+
+def soften_shadows(img: np.ndarray, L: np.ndarray, k: float) -> np.ndarray:
+    """Levanta sombras locales (ojeras, surco nasogeniano, comisuras) sin tocar ojos, cejas ni labios."""
+    fw = np.linalg.norm(L[234] - L[454])
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
+    Lc = lab[..., 0]
+    Lb = cv2.GaussianBlur(Lc, (0, 0), fw * 0.07)
+    keep = np.zeros(Lc.shape, np.float32)
+    for ring in EYE_RINGS:
+        cv2.fillPoly(keep, [np.round(L[ring]).astype(np.int32)], 1.0)
+    for poly in (pc.BROWS[:5] + pc.BROWS[10:15], pc.BROWS[5:10] + pc.BROWS[15:], LIPS):
+        cv2.fillConvexPoly(keep, cv2.convexHull(np.round(L[poly]).astype(np.int32)), 1.0)
+    keep = cv2.GaussianBlur(cv2.dilate(keep, np.ones((7, 7), np.uint8)), (0, 0), fw * 0.02)
+    lab[..., 0] = Lc + np.maximum(0, Lb - Lc) * k * (1 - keep)
+    return cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+
+
+def match_portrait(img: np.ndarray, mask: np.ndarray, portrait: Path, k: float = 1.0) -> np.ndarray:
+    """Iguala luz y color de la cara a los del retrato (figurita PNG): curva de L por percentiles y media/desvío de a,b."""
+    P = cv2.imread(str(portrait), cv2.IMREAD_UNCHANGED)
+    if P is None or P.shape[2] < 4:
+        return img
+    pm = cv2.erode((P[..., 3] > 200).astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
+    src = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
+    ref = cv2.cvtColor(P[..., :3], cv2.COLOR_BGR2LAB).astype(np.float32)
+    m = mask > 0.5
+    out = src.copy()
+    qs = np.linspace(1, 99, 50)
+    xs, ys = np.percentile(src[..., 0][m], qs), np.percentile(ref[..., 0][pm], qs)
+    xs = np.maximum.accumulate(xs + np.arange(len(xs)) * 1e-3)
+    out[..., 0] = np.interp(src[..., 0], xs, ys)
+    for c in (1, 2):
+        a, b = src[..., c][m], ref[..., c][pm]
+        out[..., c] = (src[..., c] - a.mean()) * (b.std() / max(a.std(), 1e-3)) + b.mean()
+    out = src * (1 - k) + out * k
+    return cv2.cvtColor(np.clip(out, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+
+
+def warp_mesh(src: np.ndarray, Ls: np.ndarray, Ld: np.ndarray, tris: np.ndarray, size: int) -> np.ndarray:
+    """Deformación por triángulos (afín a trozos) de src (puntos Ls) a una imagen nueva (puntos Ld)."""
+    out = np.zeros((size, size, 3), np.float32)
+    wsum = np.zeros((size, size, 1), np.float32)
+    for t in tris:
+        a, b = Ls[t].astype(np.float32), Ld[t].astype(np.float32)
+        x, y, w, h = cv2.boundingRect(np.round(b).astype(np.int32))
+        x, y = max(0, x - 1), max(0, y - 1)
+        w, h = min(size - x, w + 3), min(size - y, h + 3)
+        if w <= 1 or h <= 1:
+            continue
+        M = cv2.getAffineTransform(a, b - np.array([x, y], np.float32))
+        patch = cv2.warpAffine(src, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        m = np.zeros((h, w), np.float32)
+        cv2.fillConvexPoly(m, np.round(b - [x, y]).astype(np.int32), 1.0, lineType=cv2.LINE_AA)
+        out[y:y + h, x:x + w] += patch.astype(np.float32) * m[..., None]
+        wsum[y:y + h, x:x + w] += m[..., None]
+    filled = wsum[..., 0] > 0.01
+    out[filled] /= wsum[filled]
+    # fuera de la malla: el borde más cercano (luego se funde a piel de todos modos)
+    res = out.astype(np.uint8)
+    hole = (~filled).astype(np.uint8)
+    return cv2.inpaint(res, hole, 5, cv2.INPAINT_TELEA) if hole.any() else res
 
 
 def lighten_under_eyes(img: np.ndarray, L: np.ndarray, k: float) -> np.ndarray:
@@ -186,7 +276,8 @@ def hair_color(img: np.ndarray, lm: np.ndarray) -> list[int]:
 
 
 def build(det: pc.Detector, folder: Path, out_dir: Path, zscale: float, preview: Path | None, foto: str | None,
-          nene: bool = False, ojeras: float = 0.0, calido: float = 0.0):
+          nene: float = 0.0, ojeras: float = 0.0, calido: float = 0.0, solo: bool = False, sim: float = 0.0,
+          match: Path | None = None, sombras: float = 0.0, simtex: float = 0.0, ojos: float = 1.0, barba: bool = False, match_k: float = 1.0):
     tris = tessellation()
     cands = []
     for p in sorted(folder.iterdir()):
@@ -212,6 +303,8 @@ def build(det: pc.Detector, folder: Path, out_dir: Path, zscale: float, preview:
         tex_c = next((c for c in cands if c["p"].name == foto), tex_c)
     ref = tex_c["shape"]
     good = [c for c in cands if c["s"]["frontal"] >= MIN_FRONTAL and c["s"]["total"] >= 0.3] or [tex_c]
+    if solo:
+        good = [tex_c]  # geometría solo de la foto de la textura (misma expresión: sin "mezcla" de muecas)
     acc, wsum = np.zeros_like(ref), 0.0
     for c in good:
         w = c["s"]["total"] * (2.0 if c is tex_c else 1.0)
@@ -219,8 +312,12 @@ def build(det: pc.Detector, folder: Path, out_dir: Path, zscale: float, preview:
         wsum += w
     V = acc / wsum
     V[:, 2] *= zscale
-    if nene:
-        V = kid_shape(V)
+    if sim > 0 or simtex > 0:
+        V = symmetrize(V, 1.0 if simtex > 0 else sim)
+    if nene > 0:
+        V = kid_shape(V, nene)
+    if ojos != 1.0:
+        V = bigger_eyes(V, ojos)
     print(f"  => geometría: promedio de {len(good)} foto(s); textura: {tex_c['p'].name}")
 
     # orientación de los triángulos: que miren hacia afuera (+z, hacia la cámara)
@@ -242,6 +339,10 @@ def build(det: pc.Detector, folder: Path, out_dir: Path, zscale: float, preview:
     cv2.fillPoly(mask, [oval], 1.0)
     crop = pc.paint_over_objects_below_mouth(crop, mask, {"lm": L2}, np.eye(2, 3))
     crop = pc.color_correct(crop, mask)
+    if match is not None and match.exists():
+        crop = match_portrait(crop, mask, match, match_k)
+    if sombras > 0:
+        crop = soften_shadows(crop, L2, sombras)
     if ojeras > 0:
         crop = lighten_under_eyes(crop, L2, ojeras)
     crop = cv2.bilateralFilter(crop, 7, 30, 7)
@@ -254,8 +355,37 @@ def build(det: pc.Detector, folder: Path, out_dir: Path, zscale: float, preview:
     blur = cv2.GaussianBlur(crop, (0, 0), 2.0)
     crop = cv2.addWeighted(crop, 1.45, blur, -0.45, 0)
     lm_all = tex_c["f"]["lm"]
-    if len(lm_all) >= 478:
-        L_all = lm_all * (TEX / side) + np.array([TEX / 2 - cx * TEX / side, TEX / 2 - cy * TEX / side])
+    L_all = lm_all * (TEX / side) + np.array([TEX / 2 - cx * TEX / side, TEX / 2 - cy * TEX / side]) if len(lm_all) >= 478 else None
+    if simtex > 0:
+        # textura "de frente": la foto se lleva por triángulos a la proyección de la malla 3D simétrica
+        # (saca el giro, la perspectiva de selfie y el ladeo) y se promedia con su espejo (simtex 0.5 = simétrica)
+        P2 = V[:N_LM, :2]
+        mx = P2[MIDLINE, 0].mean()
+        sc = np.ptp(L2[pc.FACE_OVAL, 0]) / max(1e-6, np.ptp(P2[pc.FACE_OVAL, 0]))
+        my = (P2[:, 1].max() + P2[:, 1].min()) / 2
+        LT = np.c_[TEX / 2 + (P2[:, 0] - mx) * sc, TEX / 2 - (P2[:, 1] - my) * sc]
+        # huecos de la malla (boca, ojos): abanicos al centro, así se deforman con la cara
+        Ls, Ld, wt = L2.copy(), LT.copy(), [tris]
+        lps = boundary_loops(tris)
+        for lp in lps:
+            if lp is max(lps, key=len):
+                continue
+            Ls, Ld = np.vstack([Ls, L2[lp].mean(0)]), np.vstack([Ld, LT[lp].mean(0)])
+            ci = len(Ls) - 1
+            wt.append(np.array([[lp[i], lp[(i + 1) % len(lp)], ci] for i in range(len(lp))], np.int32))
+        W = warp_mesh(crop, Ls, Ld, np.vstack(wt), TEX)
+        Wm = cv2.flip(W, 1)
+        crop = cv2.addWeighted(W, 1 - min(simtex, 0.5), Wm, min(simtex, 0.5), 0)
+        if L_all is not None:
+            # iris: mismo corrimiento que el centro de su ojo
+            for c_, ring in ((468, pc.EYE_A), (473, pc.EYE_B)):
+                d = LT[ring].mean(0) - L2[ring].mean(0)
+                L_all[c_:c_ + 5] = L_all[c_:c_ + 5] + d
+        L2 = LT
+        oval = np.round(L2[pc.FACE_OVAL]).astype(np.int32)
+        mask = np.zeros((TEX, TEX), np.float32)
+        cv2.fillPoly(mask, [oval], 1.0)
+    if L_all is not None:
         crop = catchlights(crop, L_all)
     # un poco más de color (la luz pareja la deja algo gris; en el juego con tone mapping se lava)
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV).astype(np.float32)
@@ -271,7 +401,18 @@ def build(det: pc.Detector, folder: Path, out_dir: Path, zscale: float, preview:
     skin_bgr = np.median(band, axis=0)
     # funde a piel lisa desde un poco adentro del óvalo (el borde del óvalo trae fondo / pelo / sombra)
     a = cv2.GaussianBlur(inner, (0, 0), fw * 0.035)[..., None]
-    tex = (crop.astype(np.float32) * a + skin_bgr[None, None, :] * (1 - a)).astype(np.uint8)
+    target = np.broadcast_to(skin_bgr[None, None, :], crop.shape).astype(np.float32)
+    if barba:
+        # debajo de la nariz el borde se funde con el color propio de esa zona (la barba), no con piel lisa:
+        # el juego sigue ese color en el cráneo y la barba no termina en un corte
+        sig = fw * 0.1
+        num = cv2.GaussianBlur(crop.astype(np.float32) * inner[..., None], (0, 0), sig)
+        den = cv2.GaussianBlur(inner, (0, 0), sig)[..., None]
+        ext = num / np.maximum(den, 1e-3)
+        yy = np.arange(TEX, dtype=np.float32)[:, None, None]
+        wb = np.clip((yy - L2[2, 1]) / (fw * 0.15), 0, 1)
+        target = ext * wb + target * (1 - wb)
+    tex = np.clip(crop.astype(np.float32) * a + target * (1 - a), 0, 255).astype(np.uint8)
 
     # boca: rellenar el hueco entre los labios (se ve la sonrisa de la foto) y cerrar cualquier otro agujero
     loops = boundary_loops(tris)
@@ -337,7 +478,14 @@ def main():
     ap.add_argument("--ids", nargs="*")
     ap.add_argument("--z", type=float, default=1.0, help="escala de la profundidad (menos = cara más plana/suave)")
     ap.add_argument("--foto", help="foto para la textura (nombre de archivo); si no, la mejor frontal")
-    ap.add_argument("--nene", action="store_true", help="leve deformación infantil (frente alta, mentón corto, ojos +8%%)")
+    ap.add_argument("--nene", type=float, nargs="?", const=1.0, default=0.0, help="deformación infantil 0..1 (frente alta, mentón corto, ojos +8%%)")
+    ap.add_argument("--solo", action="store_true", help="geometría solo de la foto de la textura (no el promedio)")
+    ap.add_argument("--sim", type=float, default=0.0, help="simetrizar la malla con su espejo (0..1; 0.5 = leve)")
+    ap.add_argument("--match", type=float, nargs="?", const=1.0, default=0.0, help="igualar luz/color de la textura al retrato public/faces/<id>.png (0..1)")
+    ap.add_argument("--ojos", type=float, default=1.0, help="agrandar los ojos (1.1 = +10%%; con --simtex la foto acompaña)")
+    ap.add_argument("--barba", action="store_true", help="el borde de la mandíbula sigue el color de la barba")
+    ap.add_argument("--simtex", type=float, default=0.0, help="textura frontalizada y promediada con su espejo (0..0.5)")
+    ap.add_argument("--sombras", type=float, default=0.0, help="suavizar sombras locales (ojeras, surcos) 0..1")
     ap.add_argument("--ojeras", type=float, default=0.0, help="aclarar ojeras/cuencas (0..1)")
     ap.add_argument("--calido", type=float, default=0.0, help="tono más cálido (0..1)")
     ap.add_argument("--luz", type=float, help=f"luminancia media de la piel (por defecto {pc.TARGET_L})")
@@ -351,7 +499,8 @@ def main():
         if a.ids and d.name not in a.ids:
             continue
         print(f"[{d.name}]")
-        build(det, d, Path(a.output), a.z, Path(a.preview) if a.preview else None, a.foto, a.nene, a.ojeras, a.calido)
+        build(det, d, Path(a.output), a.z, Path(a.preview) if a.preview else None, a.foto, a.nene, a.ojeras, a.calido,
+              a.solo, a.sim, ROOT / "public" / "faces" / f"{d.name}.png" if a.match else None, a.sombras, a.simtex, a.ojos, a.barba, a.match)
 
 
 if __name__ == "__main__":

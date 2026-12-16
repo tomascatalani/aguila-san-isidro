@@ -24,18 +24,20 @@ interface HairSpec {
   /** raya: azimut (rad, 0 = centro) y marca */
   part: number | null;
   bun?: boolean; tuft?: string; strands?: boolean; beard?: boolean;
+  /** patilla delante de la oreja: hasta qué ángulo polar baja */
+  burn?: number;
 }
 
 // Mirando las fotos de cada uno (fotos-originales/<id>/):
 const HAIR: Record<string, HairSpec> = {
   // pelo oscuro ondulado, con volumen arriba, peinado hacia atrás, hasta la nuca; barba corta
-  tom: { color: '#2a201b', thick: 0.07, volume: 0.08, locks: 10, amp: 0.06, sweep: 0.9, curl: 0.55, front: -0.02, side: 1.62, back: 1.95, fall: 0, open: 2.2, flare: 0.05, part: null, beard: true },
+  tom: { color: '#2a201b', thick: 0.045, volume: 0.05, locks: 10, amp: 0.05, sweep: 0.3, curl: 0.3, front: -0.02, side: 1.62, back: 2.12, fall: 0, open: 2.2, flare: 0.05, part: null, beard: true, burn: 2.08 },
   // largo, lacio, negro, con raya al costado; cae por delante de los hombros
-  barbara: { color: '#1b1413', thick: 0.07, volume: 0.1, locks: 16, amp: 0.035, sweep: 0.1, curl: 0, front: 0.05, side: 1.62, back: 1.75, fall: 3.6, open: 1.0, flare: 0.22, part: 0.35 },
+  barbara: { color: '#1b1413', thick: 0.07, volume: 0.1, locks: 16, amp: 0.035, sweep: 0.1, curl: 0, front: -0.04, side: 1.62, back: 1.75, fall: 3.6, open: 1.0, flare: 0.22, part: 0.35 },
   // castaño ondulado, recogido en un rodete flojo, raya al medio y mechones sueltos al costado de la cara
-  giuli: { color: '#5d4130', thick: 0.05, volume: 0.08, locks: 12, amp: 0.09, sweep: 0.5, curl: 0.4, front: 0.02, side: 1.45, back: 2.25, fall: 0, open: 2, flare: 0, part: 0, bun: true, strands: true },
+  giuli: { color: '#463328', thick: 0.05, volume: 0.08, locks: 12, amp: 0.09, sweep: 0.5, curl: 0.4, front: -0.05, side: 1.45, back: 2.25, fall: 0, open: 2, flare: 0, part: 0, bun: true, strands: true, burn: 1.82 },
   // castaño oscuro por los hombros, raya al costado y colita arriba con gomita rosa
-  nena: { color: '#45301f', thick: 0.08, volume: 0.14, locks: 13, amp: 0.05, sweep: 0.2, curl: 0.15, front: 0.08, side: 1.6, back: 1.8, fall: 1.25, open: 1.12, flare: 0.16, part: -0.4, tuft: '#ff5fa2' },
+  nena: { color: '#45301f', thick: 0.07, volume: 0.08, locks: 13, amp: 0.05, sweep: 0.2, curl: 0.15, front: -0.06, side: 1.6, back: 1.8, fall: 1.25, open: 1.0, flare: 0.14, part: 0.3, tuft: '#ff5fa2' },
 };
 
 const assetCache = new Map<string, Promise<{ data: HeadAsset; tex: THREE.Texture } | null>>();
@@ -63,7 +65,7 @@ export function loadHeadAsset(id: string): Promise<{ data: HeadAsset; tex: THREE
 }
 
 /** cuánto se aplanan las normales de la cara (0 = geometría pura, 1 = elipsoide liso) */
-const FACE_SMOOTH = 0.55;
+const FACE_SMOOTH = 0.72;
 
 const sstep = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
@@ -71,12 +73,16 @@ const sstep = (a: number, b: number, x: number) => { const t = Math.min(1, Math.
 class Skull {
   c = new THREE.Vector3();
   rx = 1; ryUp = 1; ryDn = 1; rz = 1;
+  // arriba la bóveda es un poco más ancha (redonda, no "huevo" en punta)
+  private wx(ey: number) { return 1 + 0.12 * Math.max(0, ey) * (1 - 0.5 * Math.max(0, ey)); }
   toE(p: THREE.Vector3) {
     const y = p.y - this.c.y;
-    return new THREE.Vector3((p.x - this.c.x) / this.rx, y / (y >= 0 ? this.ryUp : this.ryDn), (p.z - this.c.z) / this.rz);
+    const ey = y / (y >= 0 ? this.ryUp : this.ryDn), w = this.wx(ey);
+    return new THREE.Vector3((p.x - this.c.x) / (this.rx * w), ey, (p.z - this.c.z) / (this.rz * w));
   }
   fromE(e: THREE.Vector3) {
-    return new THREE.Vector3(this.c.x + e.x * this.rx, this.c.y + e.y * (e.y >= 0 ? this.ryUp : this.ryDn), this.c.z + e.z * this.rz);
+    const w = this.wx(e.y);
+    return new THREE.Vector3(this.c.x + e.x * this.rx * w, this.c.y + e.y * (e.y >= 0 ? this.ryUp : this.ryDn), this.c.z + e.z * this.rz * w);
   }
   /** punto de la superficie en ángulos (theta polar desde arriba, phi azimut; phi=0 adelante +z) */
   at(theta: number, phi: number, r = 1) {
@@ -99,6 +105,8 @@ export interface Head3D {
   /** alto de la cara (mentón a frente) */
   faceHeight: number;
   skin: THREE.Color;
+  /** material de piel del cráneo/orejas (para el cuello: mismo tono que la cabeza) */
+  skinMat: THREE.Material;
   triangles: number;
 }
 
@@ -121,7 +129,7 @@ export function buildHead3D(id: string, asset: { data: HeadAsset; tex: THREE.Tex
   const fh = topY - chinY;
   S.c.set(0, chinY + 0.56 * fh, 0);
   S.rx = halfW * 1.02;
-  S.ryUp = topY - S.c.y + 0.34 * fh;
+  S.ryUp = topY - S.c.y + 0.27 * fh;
   S.ryDn = (S.c.y - chinY) * 0.93;
   S.rz = S.rx * 1.25;
   const ey = (P[10].y - S.c.y) / S.ryUp;
@@ -213,12 +221,44 @@ export function buildHead3D(id: string, asset: { data: HeadAsset; tex: THREE.Tex
     }
   }
 
+  // barba "fundida": los primeros anillos del cráneo bajo la nariz toman el color del borde de la foto
+  // (la barba real de esa zona) y se desvanecen hacia la piel; sin placa 3D separada
+  const vcol = new Float32Array(pos.length).fill(1);
+  const spec1 = HAIR[id] ?? HAIR.tom;
+  if (spec1.beard && (tex.image as { width?: number })?.width) {
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = 128;
+    const g2 = cv.getContext('2d', { willReadFrequently: true })!;
+    g2.drawImage(tex.image as CanvasImageSource, 0, 0, 128, 128);
+    const px = g2.getImageData(0, 0, 128, 128).data;
+    const skinLin = new THREE.Color().setRGB(data.skin[0] / 255, data.skin[1] / 255, data.skin[2] / 255, THREE.SRGBColorSpace);
+    const lowY = P[2].y; // debajo de la nariz
+    const arc = data.oval.map((_, i) => i).filter((i) => oval[i].y < lowY);
+    const c = new THREE.Color();
+    arc.forEach((i, ai) => {
+      const vi = data.oval[i];
+      const u = data.uv[vi * 2], v = data.uv[vi * 2 + 1];
+      const x = Math.min(127, Math.max(0, Math.round(u * 127))), y = Math.min(127, Math.max(0, Math.round((1 - v) * 127)));
+      const o = (y * 128 + x) * 4;
+      c.setRGB(px[o] / 255, px[o + 1] / 255, px[o + 2] / 255, THREE.SRGBColorSpace);
+      const edge = sstep(0, 0.3, Math.min(ai, arc.length - 1 - ai) / Math.max(1, arc.length / 2));
+      const ratio = [c.r / skinLin.r, c.g / skinLin.g, c.b / skinLin.b].map((q) => Math.min(1.1, q));
+      [0.95, 0.75, 0.4, 0.12].forEach((wk, k) => {
+        const ri = rings[k + 1]?.[i];
+        if (ri === undefined) return;
+        const w = wk * edge;
+        for (let ch = 0; ch < 3; ch++) vcol[ri * 3 + ch] = 1 + (ratio[ch] - 1) * w;
+      });
+    });
+  }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(vcol, 3));
+
   const skin = new THREE.Color().setRGB(data.skin[0] / 255, data.skin[1] / 255, data.skin[2] / 255, THREE.SRGBColorSpace);
   // piel con sombreado suave; un poco de emisivo para que no se ensucie a la sombra (la foto ya trae luz)
   // sheen cálido = un toque de luz de borde (rim) para que la piel no se vea plástica
   const rim = { sheen: 0.45, sheenRoughness: 0.6, sheenColor: new THREE.Color('#ffd9c2') };
-  const faceMat = new THREE.MeshPhysicalMaterial({ map: tex, roughness: 0.78, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.17, ...rim });
-  const skinMat = new THREE.MeshPhysicalMaterial({ color: skin, roughness: 0.8, emissive: skin, emissiveIntensity: 0.06, ...rim });
+  const faceMat = new THREE.MeshPhysicalMaterial({ map: tex, roughness: 0.78, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.24, ...rim });
+  const skinMat = new THREE.MeshPhysicalMaterial({ color: skin, vertexColors: true, roughness: 0.8, emissive: skin, emissiveIntensity: 0.06, ...rim });
   const head = new THREE.Mesh(geo, [faceMat, skinMat]);
   head.name = 'head3d';
   head.castShadow = castShadow;
@@ -226,41 +266,6 @@ export function buildHead3D(id: string, asset: { data: HeadAsset; tex: THREE.Tex
   const spec = HAIR[id] ?? HAIR.tom;
   const hair = buildHair(S, spec, P);
   hair.castShadow = castShadow;
-  // barba con volumen (la de la foto queda al frente; esto le da forma de perfil y por debajo de la mandíbula)
-  if (spec.beard) {
-    const bp: number[] = [], bc: number[] = [], bi: number[] = [];
-    const lowY = P[2].y; // debajo de la nariz
-    const arc = data.oval.map((_, i) => i).filter((i) => oval[i].y < lowY);
-    const bcol = new THREE.Color(spec.color).lerp(new THREE.Color('#8a8078'), 0.62); // entrecana (como en la foto)
-    const KB = 2;
-    const v = new THREE.Vector3();
-    arc.forEach((i, ai) => {
-      const edge = Math.min(ai, arc.length - 1 - ai) / Math.max(1, arc.length / 2);
-      for (let k = 0; k <= KB; k++) {
-        const vi = rings[k][i];
-        v.set(pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]);
-        const out = v.clone().sub(S.c).normalize();
-        const th = 0.03 * sstep(0, 0.35, edge) * (1 - sstep(KB * 0.5, KB, k)) + 0.008;
-        v.addScaledVector(out, th);
-        bp.push(v.x, v.y, v.z);
-        const c = bcol.clone().multiplyScalar(0.8 + 0.3 * Math.sin(ai * 2.1 + k));
-        bc.push(c.r, c.g, c.b);
-      }
-    });
-    for (let a = 0; a < arc.length - 1; a++) for (let k = 0; k < KB; k++) {
-      const i0 = a * (KB + 1) + k, i1 = (a + 1) * (KB + 1) + k;
-      bi.push(i0, i1, i1 + 1, i0, i1 + 1, i0 + 1);
-    }
-    const bg = new THREE.BufferGeometry();
-    bg.setAttribute('position', new THREE.Float32BufferAttribute(bp, 3));
-    bg.setAttribute('color', new THREE.Float32BufferAttribute(bc, 3));
-    bg.setIndex(bi);
-    bg.computeVertexNormals();
-    const beard = new THREE.Mesh(bg, (hair.material as THREE.Material));
-    beard.name = 'beard3d';
-    hair.add(beard);
-  }
-
   const inner = new THREE.Group();
   inner.add(head, hair);
   inner.rotation.y = Math.PI; // el asset mira a +z; el rig a -z
@@ -273,21 +278,28 @@ export function buildHead3D(id: string, asset: { data: HeadAsset; tex: THREE.Tex
   // centro del cráneo en z=0 del grupo (gira sobre el cuello y no "cuelga" la cara adelante)
   inner.position.z = S.c.z * scale;
   const tris = (geo.getIndex()!.count + (hair.geometry.getIndex()?.count ?? 0)) / 3;
-  return { group, height: (S.c.y + S.ryUp - chinY) * scale, faceHeight: fh * scale, skin, triangles: tris };
+  return { group, height: (S.c.y + S.ryUp - chinY) * scale, faceHeight: fh * scale, skin, skinMat, triangles: tris };
 }
 
 // ---------------------------------------------------------------- pelo
 function buildHair(S: Skull, h: HairSpec, P: THREE.Vector3[]): THREE.Mesh {
   const pos: number[] = [], col: number[] = [], idx: number[] = [];
   const base = new THREE.Color(h.color);
-  const NA = 30, NT = 7, NC = h.fall > 0 ? 6 : 0;
+  const NA = 28, NT = 7, NC = h.fall > 0 ? 6 : 0;
   // línea del pelo adelante: un poco por debajo del punto más alto de la frente (tapa el borde de la foto)
   const e10 = S.toE(P[10]).normalize();
   const thFront = Math.acos(THREE.MathUtils.clamp(e10.y, -1, 1)) + h.front;
+  const ears = h.fall <= 0.5;
+  const bump = (x: number, c: number, w: number) => Math.exp(-(((x - c) / w) ** 4)); // meseta suave
   const thEnd = (phi: number) => {
     const a = Math.abs(phi) / Math.PI; // 0 adelante, 0.5 costado, 1 atrás
-    const fs = a < 0.5 ? thFront + (h.side - thFront) * sstep(0.12, 0.5, a) : h.side + (h.back - h.side) * sstep(0.5, 0.95, a);
-    // línea del pelo irregular y suave (no un corte recto), puntas apenas marcadas
+    // frente -> sien -> costado; detrás de la oreja ya baja hasta la nuca (sin parche de piel)
+    let fs = a < 0.5 ? thFront + (h.side - thFront) * sstep(0.18, 0.45, a) : h.side + (h.back - h.side) * sstep(0.5, 0.6, a);
+    if (ears) {
+      fs += ((h.burn ?? h.side + 0.12) - fs) * bump(a, 0.465, 0.03); // patilla
+      fs -= Math.max(0, fs - 1.45) * bump(a, 0.54, 0.05); // arco justo sobre la oreja
+    }
+    // línea del pelo irregular y suave (no un corte recto)
     return fs + (0.02 * Math.sin(phi * h.locks * 0.5 + 1.3) * sstep(0.2, 0.5, a) + 0.018 * Math.sin(phi * 7.3 + 0.5) + 0.008 * Math.sin(phi * 13.1)) * (0.35 + 0.65 * sstep(0.1, 0.3, a));
   };
   const lockAt = (phi: number, th: number) => {
@@ -347,7 +359,7 @@ function buildHair(S: Skull, h: HairSpec, P: THREE.Vector3[]): THREE.Mesh {
   }
   // capas: tiras de mechones sobre el casquete (de la coronilla al borde), un poco levantadas y de otro tono
   {
-    const NR = 11, SEG = 6;
+    const NR = 8, SEG = 6;
     for (let i = 0; i < NR; i++) {
       const phi0 = -Math.PI + ((i + 0.5) / NR) * Math.PI * 2 + 0.13 * Math.sin(i * 2.7);
       const te = thEnd(phi0);
@@ -372,6 +384,34 @@ function buildHair(S: Skull, h: HairSpec, P: THREE.Vector3[]): THREE.Mesh {
         const a0 = b0 + k * 2;
         idx.push(a0, a0 + 2, a0 + 3, a0, a0 + 3, a0 + 1);
       }
+    }
+  }
+  // borde: mechones cortos y finos (triángulos) que caen sobre la frente, la sien y la nuca: rompen el corte
+  // recto de "casco" y apoyan el pelo en la piel
+  {
+    const NL = 56;
+    for (let i = 0; i < NL; i++) {
+      const phi = -Math.PI + ((i + 0.5) / NL) * Math.PI * 2 + 0.05 * Math.sin(i * 3.1);
+      if (NC && Math.abs(phi) > h.open - 0.05) continue; // dentro de la melena ya hay mechones
+      const te = thEnd(phi);
+      const front = 1 - sstep(0.15, 0.35, Math.abs(phi) / Math.PI);
+      const len = (0.03 + 0.085 * (0.5 + 0.5 * Math.sin(i * 2.3)) * (0.4 + 0.6 * (0.5 + 0.5 * Math.sin(i * 0.9 + 1)))) * (1 - 0.5 * front);
+      const tw = (0.038 + 0.014 * Math.sin(i * 1.7)) / Math.max(0.35, Math.sin(te));
+      const lean = 0.05 * Math.sin(i * 4.1) + (h.part !== null ? 0.07 * Math.sign(phi - h.part) * front : 0);
+      const th0 = te - 0.07, r0 = 1 + thickAt(phi, th0, te) * 0.8 + 0.004;
+      const b0 = pos.length / 3;
+      const pts = [
+        S.at(th0, phi - tw, r0), S.at(th0, phi + tw, r0),
+        S.at(te + len * 0.5, phi + lean * 0.5 - tw * 0.55, 1.022), S.at(te + len * 0.5, phi + lean * 0.5 + tw * 0.55, 1.022),
+        S.at(te + len, phi + lean, 1.014),
+      ];
+      const tone = 0.9 + 0.2 * (0.5 + 0.5 * Math.sin(i * 5.3));
+      pts.forEach((p, j) => {
+        pos.push(p.x, p.y, p.z);
+        const c = base.clone().multiplyScalar(tone * (j < 2 ? 0.85 : j < 4 ? 0.95 : 1.05));
+        col.push(c.r, c.g, c.b);
+      });
+      idx.push(b0, b0 + 1, b0 + 3, b0, b0 + 3, b0 + 2, b0 + 2, b0 + 3, b0 + 4);
     }
   }
   // rodete, colita, mechones sueltos: elipsoides con bultos

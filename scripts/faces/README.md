@@ -50,14 +50,22 @@ python3 scripts/faces/cabezas_3d.py --ids giuli --z 0.85                # cara m
 - Luz pareja entre personas y piel lisa alrededor del óvalo (el cráneo del juego se suelda ahí sin costura).
 - Cráneo, orejas, pelo (forma por persona en `HAIR` de `src/characters/head3d.ts`) y barba se arman en el juego.
 - Si falta el `.head.json`, el juego usa la figurita `<id>.png` (y si tampoco está, la cara dibujada).
-- Retoques opcionales: `--nene` (frente más alta, mentón corto, ojos +8 %, cachetes: look de nene chico),
-  `--ojeras 0..1` (aclara ojeras/cuencas hacia el tono de la mejilla), `--calido 0..1` (tono más cálido),
-  `--luz L` (luminancia media de la piel; por defecto 148). Siempre agrega brillito en las pupilas y un enfoque suave.
+- Retoques opcionales:
+  - `--solo`: geometría solo de la foto de la textura (no el promedio de fotos con muecas distintas).
+  - `--sim k`: simetriza la malla con su espejo (0.3–0.5 = leve; saca torceduras).
+  - `--simtex k`: textura "de frente": la foto se lleva por triángulos a la malla simétrica (saca giro,
+    perspectiva de selfie y ladeo) y se promedia con su espejo (0.5 = simétrica). Implica malla simétrica.
+  - `--ojos f`: agranda la zona de los ojos (1.12 = +12 %; con `--simtex` la foto acompaña).
+  - `--nene k`: deformación infantil 0..1 (frente alta, mentón corto, cachetes, ojos).
+  - `--match [k]`: iguala luz y color de la textura a la figurita `public/faces/<id>.png` (Lab, 0..1).
+  - `--sombras k`: levanta sombras locales (ojeras, surcos) sin tocar ojos, cejas ni labios.
+  - `--ojeras k`, `--calido k`, `--luz L` (luminancia de piel, por defecto 148).
+  - `--barba`: el borde de la mandíbula se funde con el color de la barba (el juego lo continúa en el cráneo).
 
 Comandos con los que están generadas las cabezas actuales:
 ```bash
-python3 scripts/faces/cabezas_3d.py --ids tom --foto IMG_1533.jpg --z 1.1
-python3 scripts/faces/cabezas_3d.py --ids barbara --foto IMG_1781.jpg --z 1.05 --ojeras 0.4
-python3 scripts/faces/cabezas_3d.py --ids giuli --foto IMG_0122.jpg --z 0.7 --ojeras 1 --calido 1 --luz 162
-python3 scripts/faces/cabezas_3d.py --ids nena --foto IMG_2972-solo-nena.jpg --z 0.8 --nene --luz 160 --calido 0.6
+python3 scripts/faces/cabezas_3d.py --ids tom --foto IMG_1533.jpg --z 1.0 --barba --sim 0.4
+python3 scripts/faces/cabezas_3d.py --ids barbara --foto IMG_1781.jpg --z 1.0 --sim 0.3 --ojeras 0.4 --sombras 0.3
+python3 scripts/faces/cabezas_3d.py --ids giuli --foto IMG_0122.jpg --z 0.68 --sim 0.4 --simtex 0.2 --match 0.6 --sombras 0.4 --ojeras 1 --calido 0.6 --luz 160
+python3 scripts/faces/cabezas_3d.py --ids nena --foto IMG_2972-solo-nena.jpg --solo --z 0.75 --nene 0.3 --ojos 1.12 --match 0.65 --sombras 0.6 --simtex 0.5 --calido 0.4
 ```
