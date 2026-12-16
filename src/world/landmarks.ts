@@ -281,8 +281,12 @@ export function buildBoats(cx: number, cz: number, waterY: number, isWater: (x: 
 }
 
 /** Plaza Mitre: bancos y faroles a lo largo de los senderos, canteros con flores y un monumento central. */
-export function buildPlazaFurniture(ring: number[], paths: { x: number; z: number }[][], ground: (x: number, z: number) => number, inRing: (x: number, z: number) => boolean, quality: 'low' | 'high'): THREE.Group {
+/** Obstáculo como caja orientada: centro, medio ancho (x local), medio largo (z local), giro, tope absoluto. */
+export interface Prop { x: number; z: number; hx: number; hz: number; yaw: number; top: number; }
+
+export function buildPlazaFurniture(ring: number[], paths: { x: number; z: number }[][], ground: (x: number, z: number) => number, inRing: (x: number, z: number) => boolean, quality: 'low' | 'high'): { group: THREE.Group; props: Prop[] } {
   const g = new THREE.Group(); g.name = 'plaza-mitre';
+  const props: Prop[] = [];
   const benches: THREE.Matrix4[] = [], lamps: THREE.Matrix4[] = [];
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), Y = new THREE.Vector3(0, 1, 0), one = new THREE.Vector3(1, 1, 1);
   for (const pts of paths) {
@@ -293,8 +297,8 @@ export function buildPlazaFurniture(ring: number[], paths: { x: number; z: numbe
       for (let s = 0; s < L; s += 1) {
         const x = a.x + ux * s, z = a.z + uz * s; acc += 1;
         if (!inRing(x, z)) continue;
-        if (acc >= nextB) { nextB = acc + 14; for (const side of [1, -1]) { const bx = x - uz * 1.9 * side, bz = z + ux * 1.9 * side; q.setFromAxisAngle(Y, Math.atan2(ux, uz) + (side > 0 ? Math.PI / 2 : -Math.PI / 2)); benches.push(new THREE.Matrix4().compose(new THREE.Vector3(bx, ground(bx, bz) + 0.1, bz), q, one)); } }
-        if (acc >= nextL) { nextL = acc + 20; const lx = x + uz * 1.6, lz = z - ux * 1.6; lamps.push(new THREE.Matrix4().compose(new THREE.Vector3(lx, ground(lx, lz) + 0.1, lz), q.identity(), one)); }
+        if (acc >= nextB) { nextB = acc + 14; for (const side of [1, -1]) { const bx = x - uz * 1.9 * side, bz = z + ux * 1.9 * side; const yaw = Math.atan2(ux, uz) + (side > 0 ? Math.PI / 2 : -Math.PI / 2); q.setFromAxisAngle(Y, yaw); const by = ground(bx, bz) + 0.1; benches.push(new THREE.Matrix4().compose(new THREE.Vector3(bx, by, bz), q, one)); props.push({ x: bx, z: bz, hx: 0.82, hz: 0.28, yaw, top: by + 0.9 }); } }
+        if (acc >= nextL) { nextL = acc + 20; const lx = x + uz * 1.6, lz = z - ux * 1.6, ly = ground(lx, lz) + 0.1; lamps.push(new THREE.Matrix4().compose(new THREE.Vector3(lx, ly, lz), q.identity(), one)); props.push({ x: lx, z: lz, hx: 0.14, hz: 0.14, yaw: 0, top: ly + 3.97 }); }
       }
     }
   }
@@ -345,8 +349,9 @@ export function buildPlazaFurniture(ring: number[], paths: { x: number; z: numbe
   const base = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.5, 3.6), stone); base.position.set(cx, y0 + 0.25, cz); g.add(base);
   const fig = new THREE.Mesh(new THREE.CapsuleGeometry(0.35, 1.2, 4, 8), bronze); fig.position.set(cx, y0 + 3.5, cz); fig.castShadow = true; g.add(fig);
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.25, 10, 8), bronze); head.position.set(cx, y0 + 4.45, cz); g.add(head);
+  props.push({ x: cx, z: cz, hx: 1.8, hz: 1.8, yaw: 0, top: y0 + 0.5 }, { x: cx, z: cz, hx: 1.1, hz: 1.1, yaw: 0, top: y0 + 4.7 });
   mergeStatic(g);
-  return g;
+  return { group: g, props };
 }
 
 
@@ -659,4 +664,119 @@ export function buildHome(id: string, sx: number, sz: number, fx: number, fz: nu
       icon.position.y = iconY + up + Math.sin(t * 2) * 0.4;
     },
   };
+}
+
+/**
+ * Franja costera: curva de nivel del agua sobre la grilla de alturas (marching squares), suavizada (Chaikin),
+ * con una cinta de arena/barro que se desvanece hacia el agua y hacia tierra, y matas de juncos.
+ */
+export function buildShore(grid: { x0: number; z0: number; step: number; nx: number; nz: number }, ground: (x: number, z: number) => number, waterY: number, low: boolean): THREE.Group {
+  const g = new THREE.Group(); g.name = 'costa';
+  const { x0, z0, step, nx, nz } = grid;
+  const L = waterY + 0.05;
+  const H = new Float32Array(nx * nz);
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) H[j * nx + i] = ground(x0 + i * step, z0 + j * step) - L;
+  // segmentos: cada uno une dos aristas de celda (id de arista -> punto)
+  const pt = new Map<number, [number, number]>();
+  const edgeId = (i: number, j: number, vert: boolean) => (j * nx + i) * 2 + (vert ? 1 : 0);
+  const cross = (i: number, j: number, vert: boolean): number => {
+    const a = H[j * nx + i], b = vert ? H[(j + 1) * nx + i] : H[j * nx + i + 1];
+    const t = a / (a - b), id = edgeId(i, j, vert);
+    if (!pt.has(id)) pt.set(id, vert ? [x0 + i * step, z0 + (j + t) * step] : [x0 + (i + t) * step, z0 + j * step]);
+    return id;
+  };
+  const adj = new Map<number, number[]>();
+  const link = (a: number, b: number) => { (adj.get(a) ?? adj.set(a, []).get(a)!).push(b); (adj.get(b) ?? adj.set(b, []).get(b)!).push(a); };
+  for (let j = 0; j + 1 < nz; j++) for (let i = 0; i + 1 < nx; i++) {
+    const s0 = H[j * nx + i] > 0, s1 = H[j * nx + i + 1] > 0, s2 = H[(j + 1) * nx + i + 1] > 0, s3 = H[(j + 1) * nx + i] > 0;
+    const e: number[] = [];
+    if (s0 !== s1) e.push(cross(i, j, false));
+    if (s1 !== s2) e.push(cross(i + 1, j, true));
+    if (s3 !== s2) e.push(cross(i, j + 1, false));
+    if (s0 !== s3) e.push(cross(i, j, true));
+    if (e.length === 2) link(e[0], e[1]);
+    else if (e.length === 4) { link(e[0], e[1]); link(e[2], e[3]); }
+  }
+  // encadenar en polilíneas
+  const used = new Set<number>();
+  const lines: [number, number][][] = [];
+  const order = [...adj.keys()].sort((a, b) => (adj.get(a)!.length === 1 ? 0 : 1) - (adj.get(b)!.length === 1 ? 0 : 1)); // extremos primero
+  for (const start of order) {
+    if (used.has(start)) continue;
+    let cur = start, prev = -1;
+    const line: [number, number][] = [];
+    while (cur !== -1 && !used.has(cur)) {
+      used.add(cur); line.push(pt.get(cur)!);
+      const nb = (adj.get(cur) ?? []).find((n) => n !== prev && !used.has(n));
+      prev = cur; cur = nb ?? -1;
+    }
+    if (line.length >= 4) lines.push(line);
+  }
+  // suavizado Chaikin (2 pasadas)
+  const chaikin = (p: [number, number][]) => {
+    const o: [number, number][] = [p[0]];
+    for (let i = 0; i + 1 < p.length; i++) {
+      const a = p[i], b = p[i + 1];
+      o.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25], [a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]);
+    }
+    o.push(p[p.length - 1]); return o;
+  };
+  const pos: number[] = [], col: number[] = [], idx: number[] = [];
+  const sand = new THREE.Color('#cdbb92'), mud = new THREE.Color('#9c8f6c');
+  const reeds: THREE.Matrix4[] = [];
+  let seed = 5; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), Y = new THREE.Vector3(0, 1, 0), sc = new THREE.Vector3();
+  for (const raw of lines) {
+    const p = chaikin(chaikin(raw));
+    const base = pos.length / 3;
+    for (let i = 0; i < p.length; i++) {
+      const a = p[Math.max(0, i - 1)], b = p[Math.min(p.length - 1, i + 1)];
+      let dx = b[0] - a[0], dz = b[1] - a[1]; const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
+      let nxl = -dz, nzl = dx; // normal: hacia tierra
+      if (ground(p[i][0] + nxl * 4, p[i][1] + nzl * 4) < ground(p[i][0] - nxl * 4, p[i][1] - nzl * 4)) { nxl = -nxl; nzl = -nzl; }
+      const [x, z] = p[i];
+      const c = rnd() < 0.5 ? sand : mud;
+      const put = (ox: number, y: number, al: number, cc: THREE.Color) => { pos.push(x + nxl * ox, y, z + nzl * ox); col.push(cc.r, cc.g, cc.b, al); };
+      put(-4, waterY + 0.03, 0, c);
+      put(0, waterY + 0.07, 0.92, c);
+      put(4, Math.max(waterY + 0.08, ground(x + nxl * 4, z + nzl * 4) + 0.12), 0.88, c);
+      put(9, Math.max(waterY + 0.09, ground(x + nxl * 9, z + nzl * 9) + 0.14), 0.5, c);
+      put(15, Math.max(waterY + 0.1, ground(x + nxl * 15, z + nzl * 15) + 0.16), 0, c);
+      // juncos: matas en la orilla (un poco adentro del agua y en el barro)
+      if (rnd() < (low ? 0.3 : 0.6)) for (let t = low ? 1 : 1 + Math.floor(rnd() * 3); t > 0; t--) {
+        const off = -1.5 + rnd() * 5, sl = (rnd() - 0.5) * 3, rx = x + nxl * off - nzl * sl, rz = z + nzl * off + nxl * sl;
+        q.setFromAxisAngle(Y, rnd() * 6.28);
+        const s = 1.0 + rnd() * 0.9;
+        reeds.push(m4.clone().compose(new THREE.Vector3(rx, Math.max(waterY, ground(rx, rz)), rz), q, sc.set(s, s * (0.8 + rnd() * 0.6), s)));
+      }
+    }
+    for (let i = 0; i + 1 < p.length; i++) for (let k = 0; k < 4; k++) {
+      const a = base + i * 5 + k, b = a + 5;
+      idx.push(a, a + 1, b, a + 1, b + 1, b);
+    }
+  }
+  if (idx.length) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+    geo.setIndex(idx); geo.computeVertexNormals();
+    // normales hacia arriba siempre (la cinta es casi horizontal)
+    const nr = geo.attributes.normal as THREE.BufferAttribute; for (let i = 0; i < nr.count; i++) nr.setXYZ(i, 0, 1, 0);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, depthWrite: false, roughness: 0.95, side: THREE.DoubleSide }));
+    mesh.renderOrder = 1; mesh.receiveShadow = !low; g.add(mesh);
+  }
+  if (reeds.length) {
+    // mata de juncos: 7 hojas finas (triángulos) en abanico, ~1.6 m
+    const rp: number[] = [];
+    for (let k = 0; k < 7; k++) {
+      const a = (k / 7) * Math.PI * 2, lean = 0.25 + (k % 3) * 0.12, h = 1.2 + (k % 4) * 0.2;
+      const bx = Math.cos(a) * 0.12, bz = Math.sin(a) * 0.12, px = -Math.sin(a) * 0.08, pz = Math.cos(a) * 0.08;
+      rp.push(bx - px, 0, bz - pz, bx + px, 0, bz + pz, bx + Math.cos(a) * lean, h, bz + Math.sin(a) * lean);
+    }
+    const rg = new THREE.BufferGeometry(); rg.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); rg.computeVertexNormals();
+    const im = new THREE.InstancedMesh(rg, new THREE.MeshStandardMaterial({ color: '#7d8a4a', roughness: 0.9, side: THREE.DoubleSide }), reeds.length);
+    reeds.forEach((mm, i) => im.setMatrixAt(i, mm));
+    im.computeBoundingSphere(); im.name = 'juncos'; g.add(im);
+  }
+  return g;
 }

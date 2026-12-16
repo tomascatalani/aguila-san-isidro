@@ -486,25 +486,59 @@ export function buildRoads(roads: number[][], kinds: string[], ground: (x: numbe
   return meshes;
 }
 
-/** Pasto de plazas/parques, canchas y piso de plazas secas (se muestran solo a baja altura). */
-export function buildGreens(polys: number[][], ground: (x: number, z: number) => number, mats: Materials, low = false) {
-  const grass = new GeoBuf(), paving = low ? grass : new GeoBuf();
-  const cols = low ? [new THREE.Color('#6f9a45'), new THREE.Color('#7fae52'), new THREE.Color('#c9c2b4')] : [new THREE.Color(1, 1, 1), new THREE.Color('#d8ffd0'), new THREE.Color(1, 1, 1)];
+/** Pasto de plazas/parques, canchas y piso de plazas secas (se muestran solo a baja altura).
+ *  Borde con transición: una franja exterior de 2.5 m que se desvanece sobre el suelo (sin bordes duros). */
+export function buildGreens(polys: number[][], ground: (x: number, z: number) => number, mats: Materials, _low = false) {
+  const bufs = [0, 1].map(() => ({ pos: [] as number[], uv: [] as number[], col: [] as number[], idx: [] as number[] }));
+  const tints = [[0.56, 0.62, 0.46], [0.48, 0.58, 0.42], [1, 1, 1]];
+  const FEATHER = 5;
+  // variación de color de baja frecuencia (manchas de pasto más seco/verde), sin costuras entre chunks
+  const vary = (x: number, z: number) => 0.86 + 0.14 * (0.5 + 0.5 * Math.sin(x * 0.043 + Math.sin(z * 0.031) * 2.1) * Math.cos(z * 0.037 - x * 0.012));
   for (const p of polys) {
     const kind = p[0], ring = p.slice(1); const n = ring.length / 2; if (n < 3) continue;
-    const gb = kind === 2 ? paving : grass;
+    const gb = bufs[kind === 2 ? 1 : 0], tint = tints[kind] ?? tints[0];
     const contour: THREE.Vector2[] = []; for (let i = 0; i < n; i++) contour.push(new THREE.Vector2(ring[i * 2], ring[i * 2 + 1]));
+    let area = 0; for (let i = 0; i < n; i++) { const a = contour[i], c = contour[(i + 1) % n]; area += a.x * c.y - c.x * a.y; }
+    const sgn = area > 0 ? 1 : -1;
+    const vert = (x: number, z: number, al: number) => {
+      const v = kind === 2 ? 1 : vary(x, z), yel = kind === 2 ? 0 : (1 - v) * 0.6;
+      gb.pos.push(x, ground(x, z) + 0.1, z); gb.uv.push(x / 3, z / 3); gb.col.push(tint[0] * (v + yel), tint[1] * v, tint[2] * (v - yel * 0.5), al); return gb.pos.length / 3 - 1;
+    };
     const base = gb.pos.length / 3;
-    for (const v of contour) gb.vert(v.x, ground(v.x, v.y) + 0.1, v.y, 0, 1, 0, v.x / 3, v.y / 3, cols[kind] ?? cols[0]);
+    for (const v of contour) vert(v.x, v.y, kind === 2 ? 1 : 0.86);
     for (const [a, b, d] of THREE.ShapeUtils.triangulateShape(contour, [])) {
       const cr = (contour[b].y - contour[a].y) * (contour[d].x - contour[a].x) - (contour[b].x - contour[a].x) * (contour[d].y - contour[a].y);
       if (cr > 0) gb.idx.push(base + a, base + b, base + d); else gb.idx.push(base + a, base + d, base + b);
     }
+    // franja exterior: normal hacia afuera promediada en cada vértice
+    const outer: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const pr = contour[(i + n - 1) % n], cu = contour[i], nx_ = contour[(i + 1) % n];
+      const e1 = new THREE.Vector2(cu.x - pr.x, cu.y - pr.y).normalize(), e2 = new THREE.Vector2(nx_.x - cu.x, nx_.y - cu.y).normalize();
+      const nm = new THREE.Vector2(e1.y + e2.y, -(e1.x + e2.x)).multiplyScalar(sgn);
+      const l = nm.length() || 1; nm.multiplyScalar(Math.min(2, 1 / Math.max(0.5, l / 2)) / l);
+      outer.push(vert(cu.x + nm.x * FEATHER, cu.y + nm.y * FEATHER, 0));
+    }
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n, a = base + i, c = base + j, oa = outer[i], oc = outer[j];
+      // orientación hacia arriba
+      const ax = gb.pos[a * 3], az = gb.pos[a * 3 + 2], cx = gb.pos[c * 3], cz = gb.pos[c * 3 + 2], ox = gb.pos[oa * 3], oz = gb.pos[oa * 3 + 2];
+      const cr = (cz - az) * (ox - ax) - (cx - ax) * (oz - az);
+      if (cr > 0) gb.idx.push(a, c, oa, c, oc, oa); else gb.idx.push(a, oa, c, c, oa, oc);
+    }
   }
   const meshes: THREE.Mesh[] = [];
-  for (const [gb, m] of (low ? [[grass, mats.greenLow]] : [[grass, mats.grass], [paving, mats.paving]]) as [GeoBuf, THREE.Material][]) {
-    const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.renderOrder = 1; me.receiveShadow = !low; meshes.push(me); }
-  }
+  bufs.forEach((gb, k) => {
+    if (!gb.idx.length) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(gb.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(new Array(gb.pos.length).fill(0).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(gb.uv, 2));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(gb.col, 4));
+    g.setIndex(gb.idx);
+    g.computeBoundingSphere();
+    const me = new THREE.Mesh(g, k === 0 ? mats.grass : mats.paving); me.renderOrder = 1; me.receiveShadow = true; meshes.push(me);
+  });
   return meshes;
 }
 

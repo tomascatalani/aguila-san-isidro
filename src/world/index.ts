@@ -8,7 +8,7 @@ import { SatelliteTerrain, probeSatellite } from './terrain';
 import { MaquetaGround, type GroundMeta } from './maqueta';
 import { localToLatLon } from '../core/geo';
 import { buildBuildings, buildGreens, buildRoads, buildSmallWater, buildTrees, carGeometry, carSlots, CAR_COLORS, crownHiGeometry, crownSize, treeHash, treeTrunkH, type Materials, type TreeSet } from './chunkbuild';
-import { buildCathedral, buildBoats, buildPlazaFurniture, buildHome, HOME_COLORS } from './landmarks';
+import { buildCathedral, buildBoats, buildPlazaFurniture, buildHome, buildShore, HOME_COLORS } from './landmarks';
 import { createEnvironment, type Environment } from './env';
 import * as T from './textures';
 import { GoogleTiles } from './google';
@@ -76,6 +76,11 @@ class World implements WorldApi {
   private crownTop = new Map<number, number>();
   // troncos sólidos (árboles de vereda y plaza): grilla de 2 m con [x, z, x, z, ...]
   private trunks = new Map<number, number[]>();
+  // obstáculos chicos (autos estacionados, bancos, faroles, monumento): grilla de 4 m con cajas orientadas
+  // [x, z, hx, hz, cos, sin, top] por obstáculo; los autos salen de la misma lista determinista que se dibuja
+  private props = new Map<number, number[]>();
+  /** Nivel del agua del río (y del mundo). */
+  waterLevel = 0;
   // copas detalladas: UNA malla instanciada con los árboles a menos de nearTreeR de la cámara (el resto, copa simple por chunk)
   private nearCrowns!: THREE.InstancedMesh;
   private nearTreeR = 150;
@@ -111,6 +116,7 @@ class World implements WorldApi {
     const plaza0 = this.landmarks.find((l) => l.id === 'plaza-mitre') ?? { x: 0, z: 0 };
     this.yOffset = this.hf.sample(plaza0.x, plaza0.z);
     this.waterY = meta.waterY - this.yOffset;
+    this.waterLevel = this.waterY;
     this.addRiverLandmark();
     this.root.add(this.osmRoot);
     this.osmRoot.name = 'osm-world';
@@ -136,6 +142,7 @@ class World implements WorldApi {
     this.maqueta = new MaquetaGround(meta as Meta & { ground?: GroundMeta }, (x, z) => this.bakedGround(x, z), this.waterY, this.low, this.aniso);
     this.osmRoot.add(this.maqueta.group);
     this.makeWater();
+    this.osmRoot.add(buildShore(meta.height, (x, z) => this.bakedGround(x, z), this.waterY, this.low));
 
     // Catedral procedural
     const cat = this.landmarks.find((l) => l.id === 'catedral')!;
@@ -161,7 +168,9 @@ class World implements WorldApi {
     if (meta.plaza?.ring) {
       const ring = meta.plaza.ring;
       const paths = this.roads.filter((r) => ['footway', 'path', 'pedestrian'].includes(r.kind) && r.points.some((p) => pointInRing(p.x, p.z, ring))).map((r) => r.points);
-      this.osmRoot.add(buildPlazaFurniture(ring, paths, (x, z) => this.groundHeight(x, z), (x, z) => pointInRing(x, z, ring), q));
+      const pf = buildPlazaFurniture(ring, paths, (x, z) => this.groundHeight(x, z), (x, z) => pointInRing(x, z, ring), q);
+      this.osmRoot.add(pf.group);
+      for (const p of pf.props) this.addProp(p.x, p.z, p.hx, p.hz, p.yaw, p.top);
     }
     // Veleros en el río frente al puerto
     const puerto = this.landmarks.find((l) => l.id === 'puerto');
@@ -326,8 +335,8 @@ class World implements WorldApi {
       path: road(T.sidewalkTexture(), { color: '#d9c7a6' }),
       rail: road(T.ballastTexture()),
       roadLow: road(null, { vertexColors: true }),
-      grass: road(grassTex, { envMapIntensity: 0.5 }),
-      paving: road(T.sidewalkTexture(), { color: '#e6dfd2' }),
+      grass: road(grassTex, { envMapIntensity: 0.5, vertexColors: true, transparent: true }),
+      paving: road(T.sidewalkTexture(), { color: '#e6dfd2', vertexColors: true, transparent: true }),
       greenLow: road(null, { vertexColors: true }),
       detail: std({ vertexColors: true, roughness: 0.8 }),
       pool: std({ color: '#3fb4d0', roughness: 0.05, metalness: 0.1, depthWrite: false, envMapIntensity: 1.2 }),
@@ -375,6 +384,10 @@ class World implements WorldApi {
         a.push(tr[i], tr[i + 1]);
       }
       this.addCrowns(c);
+      // autos estacionados (lista determinista): se dibujan solo cerca, pero son obstáculos siempre
+      let seed = 7; for (const ch of c.key) seed = seed * 31 + ch.charCodeAt(0);
+      c.cars = carSlots(c.data.r, this.meta.kinds, (x, z) => this.bakedGround(x, z), seed, (x, z) => this.landmarks.some((l) => l.id.startsWith('casa-') && Math.hypot(l.x - x, l.z - z) < 16) || this.inHomeLot(x, z, 3));
+      for (let i = 0; i < c.cars.length; i += 5) this.addProp(c.cars[i], c.cars[i + 2], 0.92, 2.2, c.cars[i + 3], c.cars[i + 1] + 1.45);
     } catch (e) { console.warn(e); } finally { c.loading = false; this.loadingCount--; }
   }
 
@@ -408,8 +421,6 @@ class World implements WorldApi {
     for (const m of b.meshes) { m.castShadow = this.ctx.renderer.shadowMap.enabled; m.receiveShadow = !low; g.add(m); }
     if (!c.solidsDone) for (const s of b.solids) this.solids.add(makeSolid(s.ring, s.top, s.ridge));
     c.solidsDone = true;
-    let seed = 7; for (const ch of c.key) seed = seed * 31 + ch.charCodeAt(0);
-    c.cars = carSlots(c.data.r, this.meta.kinds, gh, seed, (x, z) => this.landmarks.some((l) => l.id.startsWith('casa-') && Math.hypot(l.x - x, l.z - z) < 16) || this.inHomeLot(x, z, 3));
     c.roadMeshes = [...buildRoads(c.data.r, this.meta.kinds, gh, this.mats, true, low), ...buildSmallWater(c.data.w, gh, this.mats)];
     for (const m of c.roadMeshes) g.add(m);
     c.detail = b.meshes.filter((m) => m.userData.near);
@@ -536,13 +547,43 @@ class World implements WorldApi {
     let h = this.bakedGround(x, z);
     const s = this.solids.find(x, z);
     if (s) h = Math.max(h, s.top + s.ridge * 0.5);
+    const pt = this.propTop(x, z); if (pt > h) h = pt;
     const ct = this.crownTop.get((Math.floor(x / 4) + 4096) * 8192 + (Math.floor(z / 4) + 4096));
     if (ct !== undefined && ct > h) h = ct;
     return Math.max(h, this.waterY);
   }
 
+  private addProp(x: number, z: number, hx: number, hz: number, yaw: number, top: number) {
+    const r = Math.hypot(hx, hz), c = Math.cos(yaw), s = Math.sin(yaw);
+    for (let gx = Math.floor((x - r) / 4); gx <= Math.floor((x + r) / 4); gx++)
+      for (let gz = Math.floor((z - r) / 4); gz <= Math.floor((z + r) / 4); gz++) {
+        const k = (gx + 4096) * 8192 + (gz + 4096);
+        let a = this.props.get(k); if (!a) this.props.set(k, (a = []));
+        a.push(x, z, hx, hz, c, s, top);
+      }
+  }
+
+  /** Tope del obstáculo chico en (x, z), o -Infinity. */
+  private propTop(x: number, z: number): number {
+    const a = this.props.get((Math.floor(x / 4) + 4096) * 8192 + (Math.floor(z / 4) + 4096));
+    let top = -Infinity; if (!a) return top;
+    for (let i = 0; i < a.length; i += 7) {
+      const dx = x - a[i], dz = z - a[i + 1];
+      // ejes locales: X = (cos, -sin), Z = (sin, cos) (rotación en Y de three.js)
+      const u = dx * a[i + 4] - dz * a[i + 5], v = dx * a[i + 5] + dz * a[i + 4];
+      if (Math.abs(u) <= a[i + 2] && Math.abs(v) <= a[i + 3] && a[i + 6] > top) top = a[i + 6];
+    }
+    return top;
+  }
+
+  /** ¿Hay agua del río en (x, z)? (suelo por debajo de waterLevel) */
+  isWater(x: number, z: number): boolean {
+    return this.bakedGround(x, z) < this.waterY;
+  }
+
   isBlocked(x: number, z: number): boolean {
     if (this.solids.find(x, z) !== null) return true;
+    if (this.propTop(x, z) > -Infinity) return true;
     const gx = Math.floor(x / 2), gz = Math.floor(z / 2);
     for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
       const a = this.trunks.get((gx + i + 8192) * 16384 + (gz + j + 8192)); if (!a) continue;
@@ -561,7 +602,7 @@ class World implements WorldApi {
     });
     if (c.trees) for (const im of c.trees.hi) im.dispose();
     c.group.removeFromParent();
-    c.group = undefined; c.built = false; c.trees = null; c.roadMeshes = undefined; c.detail = undefined; c.greens = undefined; c.cars = undefined;
+    c.group = undefined; c.built = false; c.trees = null; c.roadMeshes = undefined; c.detail = undefined; c.greens = undefined;
   }
 }
 
