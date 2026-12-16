@@ -112,11 +112,11 @@ async function main() {
   ctx.buildHumanoid = buildHumanoid;
   const tick: ((dt: number) => void)[] = [];
   let camFollow = true;
+  const rigs: HumanoidRig[] = [];
 
   if (view === 'lineup') {
     const anim = (q.get('anim') ?? 'idle') as HumanoidAnim;
     const ids = (q.get('ids') ?? 'nena,tom,giuli,barbara').split(',');
-    const rigs: HumanoidRig[] = [];
     for (const id of ids) rigs.push(id.startsWith('p') && /^p\d+$/.test(id) ? await buildFromLook(randomLook(+id.slice(1))) : await buildHumanoid(id));
     rigs.forEach((r, i) => {
       r.root.position.set((i - (rigs.length - 1) / 2) * 1.1, 0, 0);
@@ -156,7 +156,7 @@ async function main() {
   };
   // API para Playwright
   (window as any).__dev = {
-    ready: true, scene, camera, player, input, npcs: debugNpcs,
+    ready: true, scene, camera, player, input, npcs: debugNpcs, rigs, V3: THREE.Vector3,
     step(sec: number, dt = 1 / 30) { for (let t = 0; t < sec; t += dt) step(dt); renderer.render(scene, camera); },
     setCam(px: number, py: number, pz: number, lx: number, ly: number, lz: number) { camFollow = false; camera.position.set(px, py, pz); camera.lookAt(lx, ly, lz); camera.updateMatrixWorld(); },
     follow() { camFollow = true; },

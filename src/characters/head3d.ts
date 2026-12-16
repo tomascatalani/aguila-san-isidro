@@ -29,13 +29,13 @@ interface HairSpec {
 // Mirando las fotos de cada uno (fotos-originales/<id>/):
 const HAIR: Record<string, HairSpec> = {
   // pelo oscuro ondulado, con volumen arriba, peinado hacia atrás, hasta la nuca; barba corta
-  tom: { color: '#2a201b', thick: 0.1, volume: 0.22, locks: 10, amp: 0.1, sweep: 0.9, curl: 0.55, front: -0.02, side: 1.5, back: 2.15, fall: 0.35, open: 2.2, flare: 0.05, part: null, beard: true },
+  tom: { color: '#2a201b', thick: 0.07, volume: 0.08, locks: 10, amp: 0.06, sweep: 0.9, curl: 0.55, front: -0.02, side: 1.62, back: 1.95, fall: 0, open: 2.2, flare: 0.05, part: null, beard: true },
   // largo, lacio, negro, con raya al costado; cae por delante de los hombros
   barbara: { color: '#1b1413', thick: 0.07, volume: 0.1, locks: 16, amp: 0.035, sweep: 0.1, curl: 0, front: 0.05, side: 1.62, back: 1.75, fall: 3.6, open: 1.0, flare: 0.22, part: 0.35 },
   // castaño ondulado, recogido en un rodete flojo, raya al medio y mechones sueltos al costado de la cara
-  giuli: { color: '#5d4130', thick: 0.05, volume: 0.14, locks: 12, amp: 0.06, sweep: 0.5, curl: 0.4, front: -0.06, side: 1.4, back: 1.95, fall: 0, open: 2, flare: 0, part: 0, bun: true },
+  giuli: { color: '#5d4130', thick: 0.05, volume: 0.08, locks: 12, amp: 0.09, sweep: 0.5, curl: 0.4, front: 0.02, side: 1.45, back: 2.25, fall: 0, open: 2, flare: 0, part: 0, bun: true, strands: true },
   // castaño oscuro por los hombros, raya al costado y colita arriba con gomita rosa
-  nena: { color: '#45301f', thick: 0.08, volume: 0.14, locks: 13, amp: 0.05, sweep: 0.2, curl: 0.15, front: 0.04, side: 1.6, back: 1.8, fall: 1.25, open: 1.12, flare: 0.16, part: -0.4, tuft: '#ff5fa2' },
+  nena: { color: '#45301f', thick: 0.08, volume: 0.14, locks: 13, amp: 0.05, sweep: 0.2, curl: 0.15, front: 0.08, side: 1.6, back: 1.8, fall: 1.25, open: 1.12, flare: 0.16, part: -0.4, tuft: '#ff5fa2' },
 };
 
 const assetCache = new Map<string, Promise<{ data: HeadAsset; tex: THREE.Texture } | null>>();
@@ -61,6 +61,9 @@ export function loadHeadAsset(id: string): Promise<{ data: HeadAsset; tex: THREE
   }
   return p;
 }
+
+/** cuánto se aplanan las normales de la cara (0 = geometría pura, 1 = elipsoide liso) */
+const FACE_SMOOTH = 0.55;
 
 const sstep = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
@@ -130,7 +133,7 @@ export function buildHead3D(id: string, asset: { data: HeadAsset; tex: THREE.Tex
   const faceIdx = [...data.idx];
   const skullIdx: number[] = [];
   const push = (p: THREE.Vector3) => { pos.push(p.x, p.y, p.z); uv.push(0.01, 0.99); return pos.length / 3 - 1; };
-  const K = 8;
+  const K = 7;
   const pole = new THREE.Vector3(0, 0.08, -1).normalize();
   const rings: number[][] = [data.oval.slice()];
   for (let k = 1; k < K; k++) {
@@ -168,7 +171,18 @@ export function buildHead3D(id: string, asset: { data: HeadAsset; tex: THREE.Tex
   const spec0 = HAIR[id] ?? HAIR.tom;
   // con pelo largo/suelto que tapa las orejas, no hacen falta (asomaban como manchas claras)
   if (spec0.fall <= 0.5) for (const s of [-1, 1]) {
-    const g = new THREE.SphereGeometry(1, 7, 5);
+    const g = new THREE.SphereGeometry(1, 9, 6);
+    {
+      // oreja con forma: más ancha arriba, lóbulo abajo y la cara de afuera hundida (concha) con borde
+      const ep = g.getAttribute('position');
+      for (let i = 0; i < ep.count; i++) {
+        let x = ep.getX(i), y = ep.getY(i), z = ep.getZ(i);
+        if (y > 0) z *= 1.12; else z *= 0.85 + 0.15 * (1 + y);
+        const rr = Math.hypot(y * 0.9, z);
+        if (s * x > 0 && rr < 0.78) x *= 1 - 1.5 * (1 - rr / 0.78);
+        ep.setXYZ(i, x, y, z);
+      }
+    }
     const ec = S.at(Math.PI / 2 + 0.12, s * (Math.PI / 2 + 0.12), 0.97);
     const m = new THREE.Matrix4().compose(ec, new THREE.Quaternion().setFromEuler(new THREE.Euler(0, s * 0.35, s * -0.1)), new THREE.Vector3(0.17, 0.42, 0.3));
     g.applyMatrix4(m);
@@ -185,11 +199,26 @@ export function buildHead3D(id: string, asset: { data: HeadAsset; tex: THREE.Tex
   geo.addGroup(0, faceIdx.length, 0);
   geo.addGroup(faceIdx.length, skullIdx.length + earIdx.length, 1);
   geo.computeVertexNormals();
+  // la foto ya trae sus sombras (nariz, cuencas): suavizar las normales de la cara hacia las del elipsoide
+  // evita la sombra "doble" que ensucia la piel, y conserva el volumen general de la cabeza
+  {
+    const nrm = geo.getAttribute('normal');
+    const v = new THREE.Vector3(), n = new THREE.Vector3();
+    for (let i = 0; i < nF; i++) {
+      v.set(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
+      const e = S.toE(v);
+      const en = new THREE.Vector3(e.x / S.rx, e.y / (e.y >= 0 ? S.ryUp : S.ryDn), e.z / S.rz).normalize();
+      n.fromBufferAttribute(nrm, i).lerp(en, FACE_SMOOTH).normalize();
+      nrm.setXYZ(i, n.x, n.y, n.z);
+    }
+  }
 
   const skin = new THREE.Color().setRGB(data.skin[0] / 255, data.skin[1] / 255, data.skin[2] / 255, THREE.SRGBColorSpace);
   // piel con sombreado suave; un poco de emisivo para que no se ensucie a la sombra (la foto ya trae luz)
-  const faceMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.82, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.1 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: skin, roughness: 0.85, emissive: skin, emissiveIntensity: 0.06 });
+  // sheen cálido = un toque de luz de borde (rim) para que la piel no se vea plástica
+  const rim = { sheen: 0.45, sheenRoughness: 0.6, sheenColor: new THREE.Color('#ffd9c2') };
+  const faceMat = new THREE.MeshPhysicalMaterial({ map: tex, roughness: 0.78, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.17, ...rim });
+  const skinMat = new THREE.MeshPhysicalMaterial({ color: skin, roughness: 0.8, emissive: skin, emissiveIntensity: 0.06, ...rim });
   const head = new THREE.Mesh(geo, [faceMat, skinMat]);
   head.name = 'head3d';
   head.castShadow = castShadow;
@@ -202,8 +231,8 @@ export function buildHead3D(id: string, asset: { data: HeadAsset; tex: THREE.Tex
     const bp: number[] = [], bc: number[] = [], bi: number[] = [];
     const lowY = P[2].y; // debajo de la nariz
     const arc = data.oval.map((_, i) => i).filter((i) => oval[i].y < lowY);
-    const bcol = new THREE.Color(spec.color).lerp(new THREE.Color('#7a7068'), 0.25);
-    const KB = 4;
+    const bcol = new THREE.Color(spec.color).lerp(new THREE.Color('#8a8078'), 0.62); // entrecana (como en la foto)
+    const KB = 2;
     const v = new THREE.Vector3();
     arc.forEach((i, ai) => {
       const edge = Math.min(ai, arc.length - 1 - ai) / Math.max(1, arc.length / 2);
@@ -211,7 +240,7 @@ export function buildHead3D(id: string, asset: { data: HeadAsset; tex: THREE.Tex
         const vi = rings[k][i];
         v.set(pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]);
         const out = v.clone().sub(S.c).normalize();
-        const th = 0.07 * sstep(0, 0.35, edge) * (1 - sstep(KB * 0.5, KB, k)) + 0.012;
+        const th = 0.03 * sstep(0, 0.35, edge) * (1 - sstep(KB * 0.5, KB, k)) + 0.008;
         v.addScaledVector(out, th);
         bp.push(v.x, v.y, v.z);
         const c = bcol.clone().multiplyScalar(0.8 + 0.3 * Math.sin(ai * 2.1 + k));
@@ -251,25 +280,27 @@ export function buildHead3D(id: string, asset: { data: HeadAsset; tex: THREE.Tex
 function buildHair(S: Skull, h: HairSpec, P: THREE.Vector3[]): THREE.Mesh {
   const pos: number[] = [], col: number[] = [], idx: number[] = [];
   const base = new THREE.Color(h.color);
-  const NA = 26, NT = 8, NC = h.fall > 0 ? 6 : 0;
+  const NA = 30, NT = 7, NC = h.fall > 0 ? 6 : 0;
   // línea del pelo adelante: un poco por debajo del punto más alto de la frente (tapa el borde de la foto)
   const e10 = S.toE(P[10]).normalize();
   const thFront = Math.acos(THREE.MathUtils.clamp(e10.y, -1, 1)) + h.front;
   const thEnd = (phi: number) => {
     const a = Math.abs(phi) / Math.PI; // 0 adelante, 0.5 costado, 1 atrás
     const fs = a < 0.5 ? thFront + (h.side - thFront) * sstep(0.12, 0.5, a) : h.side + (h.back - h.side) * sstep(0.5, 0.95, a);
-    return fs + 0.06 * Math.sin(phi * h.locks * 0.5 + 1.3) * sstep(0.2, 0.5, a); // borde con puntas
+    // línea del pelo irregular y suave (no un corte recto), puntas apenas marcadas
+    return fs + (0.02 * Math.sin(phi * h.locks * 0.5 + 1.3) * sstep(0.2, 0.5, a) + 0.018 * Math.sin(phi * 7.3 + 0.5) + 0.008 * Math.sin(phi * 13.1)) * (0.35 + 0.65 * sstep(0.1, 0.3, a));
   };
   const lockAt = (phi: number, th: number) => {
     const ph = phi * h.locks + th * h.sweep * 6 + (h.curl > 0 ? Math.sin(th * 9 + phi * 3) * h.curl * 1.5 : 0);
     return 0.5 + 0.5 * Math.cos(ph);
   };
-  const thickAt = (phi: number, th: number) => {
+  const thickAt = (phi: number, th: number, te = thEnd(phi)) => {
     // volumen en meseta (redondeado, no en punta) más cargado adelante
     let t = h.thick + h.volume * sstep(1.75, 0.6, th) * (0.75 + 0.25 * Math.cos(phi));
     t += h.amp * lockAt(phi, th);
     if (h.part !== null && th < 1.1) t *= 1 - 0.55 * Math.exp(-(((phi - h.part) / 0.09) ** 2)) * (1 - th / 1.1);
-    return t;
+    // se afina hacia el borde: apoya en la piel (sin labio de casco)
+    return t * (0.15 + 0.85 * sstep(te, te - 0.25, th));
   };
   const grid: number[][] = [];
   const colorFor = (l: number, dark: number) => {
@@ -284,10 +315,10 @@ function buildHair(S: Skull, h: HairSpec, P: THREE.Vector3[]): THREE.Mesh {
     let last = new THREE.Vector3();
     for (let k = 0; k <= NT; k++) {
       const th = (k / NT) * te;
-      const r = 1 + thickAt(phi, th);
+      const r = 1 + thickAt(phi, th, te);
       const p = S.at(th, phi, r);
       pos.push(p.x, p.y, p.z);
-      const c = colorFor(lockAt(phi, th), 0);
+      const c = colorFor(lockAt(phi, th), NC && h.fall * sstep(h.open, h.open + 0.55, Math.abs(phi)) > 0.05 ? 0 : 0.22 * sstep(te - 0.3, te, th));
       col.push(c.r, c.g, c.b);
       row.push(pos.length / 3 - 1);
       last = p;
@@ -298,7 +329,7 @@ function buildHair(S: Skull, h: HairSpec, P: THREE.Vector3[]): THREE.Mesh {
       const out = new THREE.Vector3(last.x - S.c.x, 0, last.z - S.c.z).normalize();
       for (let j = 1; j <= NC; j++) {
         const t = j / NC;
-        const tipJag = 1 + 0.12 * Math.sin(phi * h.locks + 0.7) * t;
+        const tipJag = 1 + 0.03 * Math.sin(phi * h.locks + 0.7) * t;
         const wave = h.amp * 1.4 * lockAt(phi, 1.6 + t);
         const p = last.clone().addScaledVector(out, (h.flare * t ** 0.7 + wave) * (L > 0 ? 1 : 0));
         p.y -= L * t * tipJag;
@@ -314,9 +345,38 @@ function buildHair(S: Skull, h: HairSpec, P: THREE.Vector3[]): THREE.Mesh {
     const A = grid[a], B = grid[a + 1];
     for (let k = 0; k < A.length - 1; k++) idx.push(A[k], A[k + 1], B[k + 1], A[k], B[k + 1], B[k]);
   }
+  // capas: tiras de mechones sobre el casquete (de la coronilla al borde), un poco levantadas y de otro tono
+  {
+    const NR = 11, SEG = 6;
+    for (let i = 0; i < NR; i++) {
+      const phi0 = -Math.PI + ((i + 0.5) / NR) * Math.PI * 2 + 0.13 * Math.sin(i * 2.7);
+      const te = thEnd(phi0);
+      if (te < 0.5) continue;
+      const w = 0.11 + 0.04 * Math.sin(i * 1.9);
+      const tone = 0.92 + 0.3 * ((i * 7) % 3) / 2;
+      const b0 = pos.length / 3;
+      for (let k = 0; k <= SEG; k++) {
+        const t = k / SEG;
+        const th = 0.18 + t * (te - 0.22);
+        const phi = phi0 + h.sweep * 0.25 * Math.sin(t * 2.2) + h.curl * 0.12 * Math.sin(t * 6 + i);
+        const ww = w * (0.55 + 0.45 * Math.sin(Math.PI * Math.min(1, t * 1.2 + 0.15)));
+        const r = 1 + thickAt(phi, th, te) + 0.03 * (1 - t * 0.7);
+        for (const sgn of [-1, 1]) {
+          const p = S.at(th, phi + (sgn * ww) / Math.max(0.35, Math.sin(th)), r);
+          pos.push(p.x, p.y, p.z);
+          const c = base.clone().multiplyScalar(tone * (0.85 + 0.25 * (1 - t)));
+          col.push(c.r, c.g, c.b);
+        }
+      }
+      for (let k = 0; k < SEG; k++) {
+        const a0 = b0 + k * 2;
+        idx.push(a0, a0 + 2, a0 + 3, a0, a0 + 3, a0 + 1);
+      }
+    }
+  }
   // rodete, colita, mechones sueltos: elipsoides con bultos
   const blob = (c: THREE.Vector3, r: THREE.Vector3, lumps: number, color: THREE.Color, rot = new THREE.Euler()) => {
-    const g = new THREE.SphereGeometry(1, 10, 7);
+    const g = new THREE.SphereGeometry(1, 8, 6);
     const gp = g.getAttribute('position');
     const b0 = pos.length / 3;
     const m = new THREE.Matrix4().compose(c, new THREE.Quaternion().setFromEuler(rot), r);
@@ -341,12 +401,21 @@ function buildHair(S: Skull, h: HairSpec, P: THREE.Vector3[]): THREE.Mesh {
   if (h.strands) {
     for (const s of [-1, 1]) {
       // mechón suelto que baja por la sien hasta la mejilla
-      const top = S.at(1.15, s * 1.25, 1.06), bot = S.at(1.95, s * 1.38, 1.04);
-      const curve = new THREE.CatmullRomCurve3([top, top.clone().lerp(bot, 0.5).add(new THREE.Vector3(s * 0.08, 0, 0.06)), bot]);
-      const g = new THREE.TubeGeometry(curve, 8, 0.07, 5, false);
+      const top = S.at(1.2, s * 1.36, 1.05), bot = S.at(1.86, s * 1.46, 1.03);
+      const curve = new THREE.CatmullRomCurve3([top, top.clone().lerp(bot, 0.5).add(new THREE.Vector3(s * 0.05, 0, 0.03)), bot]);
+      const SEG = 8, RAD = 5;
+      const g = new THREE.TubeGeometry(curve, SEG, 0.04, RAD, false);
       const gp = g.getAttribute('position');
       const b0 = pos.length / 3;
-      for (let i = 0; i < gp.count; i++) { pos.push(gp.getX(i), gp.getY(i), gp.getZ(i)); col.push(base.r, base.g, base.b); }
+      const lc = base.clone().lerp(new THREE.Color('#c9a27e'), 0.2);
+      const c0 = new THREE.Vector3(), v = new THREE.Vector3();
+      for (let i = 0; i < gp.count; i++) {
+        // afinado hacia la punta (un mechón fino, no una patilla)
+        const t = Math.floor(i / (RAD + 1)) / SEG;
+        curve.getPoint(t, c0);
+        v.fromBufferAttribute(gp, i).sub(c0).multiplyScalar(1 - 0.75 * t).add(c0);
+        pos.push(v.x, v.y, v.z); col.push(lc.r, lc.g, lc.b);
+      }
       const gi = g.getIndex()!;
       for (let i = 0; i < gi.count; i++) idx.push(b0 + gi.getX(i));
     }
@@ -356,7 +425,9 @@ function buildHair(S: Skull, h: HairSpec, P: THREE.Vector3[]): THREE.Mesh {
   geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   geo.setIndex(idx);
   geo.computeVertexNormals();
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, side: THREE.DoubleSide });
+  // brillo sutil de pelo (sheen) en vez de plástico
+  const mat = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.55, side: THREE.DoubleSide,
+    sheen: 0.7, sheenRoughness: 0.35, sheenColor: base.clone().lerp(new THREE.Color('#ffffff'), 0.35) });
   const m = new THREE.Mesh(geo, mat);
   m.name = 'hair3d';
   return m;

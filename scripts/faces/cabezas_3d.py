@@ -97,6 +97,65 @@ def boundary_loops(tris: np.ndarray) -> list[list[int]]:
     return loops
 
 
+EYE_UNDER = ([111, 117, 118, 119, 120, 121, 128, 245, 233, 232, 231, 230, 229, 228, 31, 226],
+             [340, 346, 347, 348, 349, 350, 357, 465, 453, 452, 451, 450, 449, 448, 261, 446])
+EYE_RINGS = ([33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246],
+             [263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388, 466])
+
+
+def kid_shape(V: np.ndarray) -> np.ndarray:
+    """Leve deformación infantil: frente más alta, mentón más corto, cara más redonda y ojos un poco más grandes."""
+    V = V.copy()
+    eye_y = (V[pc.EYE_A].mean(0)[1] + V[pc.EYE_B].mean(0)[1]) / 2
+    y = V[:, 1] - eye_y
+    V[:, 1] = eye_y + np.where(y > 0, y * 1.07, y * 0.9)
+    low = np.clip(-y / max(1e-6, -y.min()), 0, 1)
+    V[:, 0] *= 1 + 0.07 * np.sin(low * np.pi)  # cachetes
+    for ring in EYE_RINGS:
+        c = V[ring].mean(0)
+        for i in set(ring) | {i for i in range(len(V)) if np.linalg.norm(V[i, :2] - c[:2]) < 0.28}:
+            d = V[i] - c
+            V[i, :2] = c[:2] + d[:2] * 1.08
+    return V
+
+
+def lighten_under_eyes(img: np.ndarray, L: np.ndarray, k: float) -> np.ndarray:
+    """Aclara ojeras/cuencas: lleva la luz de la zona bajo los ojos hacia la de las mejillas."""
+    m = np.zeros(img.shape[:2], np.float32)
+    for poly in EYE_UNDER:
+        hull = cv2.convexHull(np.round(L[poly]).astype(np.int32))
+        cv2.fillConvexPoly(m, hull, 1.0)
+    eyes = np.zeros_like(m)
+    for ring in EYE_RINGS:
+        cv2.fillPoly(eyes, [np.round(L[ring]).astype(np.int32)], 1.0)
+    eyes = cv2.dilate(eyes, np.ones((5, 5), np.uint8))
+    eye_w = np.linalg.norm(L[33] - L[133])
+    m = cv2.GaussianBlur(m * (1 - eyes), (0, 0), max(4.0, eye_w * 0.22)) * k
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
+    patch = lambda c: np.concatenate([lab[int(y) - 5:int(y) + 5, int(x) - 5:int(x) + 5, c].ravel() for x, y in L[[50, 280]]])
+    cheek = np.median(patch(0)) - 4  # un poco menos que la mejilla: sin "antifaz" claro
+    lab[..., 0] = lab[..., 0] + np.maximum(0, cheek - lab[..., 0]) * m
+    # la ojera además tira a violáceo: llevar a/b hacia el tono de la mejilla
+    for c in (1, 2):
+        lab[..., c] = lab[..., c] + (np.median(patch(c)) - lab[..., c]) * m * 0.7
+    return cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+
+
+def catchlights(img: np.ndarray, L: np.ndarray) -> np.ndarray:
+    """Brillito en cada pupila (468 y 473 = centros de iris): da vida a los ojos."""
+    out = img.astype(np.float32)
+    for c, edge in ((468, 469), (473, 474)):
+        r = np.linalg.norm(L[edge] - L[c])
+        if r < 1:
+            continue
+        x, y = L[c] + np.array([-0.35, -0.4]) * r
+        g = np.zeros(img.shape[:2], np.float32)
+        cv2.circle(g, (int(round(x)), int(round(y))), max(1, int(r * 0.28)), 1.0, -1)
+        g = cv2.GaussianBlur(g, (0, 0), max(0.6, r * 0.1))[..., None]
+        out = out * (1 - g * 0.85) + 255 * g * 0.85
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
 def sample_median(img: np.ndarray, pts: np.ndarray, r: int) -> np.ndarray:
     px = []
     for x, y in pts.astype(int):
@@ -126,7 +185,8 @@ def hair_color(img: np.ndarray, lm: np.ndarray) -> list[int]:
     return [int(r), int(g), int(b)]
 
 
-def build(det: pc.Detector, folder: Path, out_dir: Path, zscale: float, preview: Path | None, foto: str | None):
+def build(det: pc.Detector, folder: Path, out_dir: Path, zscale: float, preview: Path | None, foto: str | None,
+          nene: bool = False, ojeras: float = 0.0, calido: float = 0.0):
     tris = tessellation()
     cands = []
     for p in sorted(folder.iterdir()):
@@ -159,6 +219,8 @@ def build(det: pc.Detector, folder: Path, out_dir: Path, zscale: float, preview:
         wsum += w
     V = acc / wsum
     V[:, 2] *= zscale
+    if nene:
+        V = kid_shape(V)
     print(f"  => geometría: promedio de {len(good)} foto(s); textura: {tex_c['p'].name}")
 
     # orientación de los triángulos: que miren hacia afuera (+z, hacia la cámara)
@@ -180,7 +242,21 @@ def build(det: pc.Detector, folder: Path, out_dir: Path, zscale: float, preview:
     cv2.fillPoly(mask, [oval], 1.0)
     crop = pc.paint_over_objects_below_mouth(crop, mask, {"lm": L2}, np.eye(2, 3))
     crop = pc.color_correct(crop, mask)
+    if ojeras > 0:
+        crop = lighten_under_eyes(crop, L2, ojeras)
     crop = cv2.bilateralFilter(crop, 7, 30, 7)
+    if calido > 0:
+        lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32)
+        lab[..., 1] += 3 * calido
+        lab[..., 2] += 7 * calido
+        crop = cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+    # cejas y ojos nítidos (máscara de enfoque suave) + brillito en los ojos
+    blur = cv2.GaussianBlur(crop, (0, 0), 2.0)
+    crop = cv2.addWeighted(crop, 1.45, blur, -0.45, 0)
+    lm_all = tex_c["f"]["lm"]
+    if len(lm_all) >= 478:
+        L_all = lm_all * (TEX / side) + np.array([TEX / 2 - cx * TEX / side, TEX / 2 - cy * TEX / side])
+        crop = catchlights(crop, L_all)
     # un poco más de color (la luz pareja la deja algo gris; en el juego con tone mapping se lava)
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV).astype(np.float32)
     hsv[..., 1] = np.clip(hsv[..., 1] * 1.18, 0, 255)
@@ -240,7 +316,7 @@ def build(det: pc.Detector, folder: Path, out_dir: Path, zscale: float, preview:
         "photos": len(good),
     }
     (out_dir / f"{pid}.head.json").write_text(json.dumps(data, separators=(",", ":")))
-    print(f"  => {jpg.relative_to(ROOT)} + .head.json  ({len(V)} vértices, {len(tris)} triángulos, piel {data['skin']}, pelo {data['hair']})")
+    print(f"  => {jpg.relative_to(ROOT) if jpg.is_relative_to(ROOT) else jpg} + .head.json  ({len(V)} vértices, {len(tris)} triángulos, piel {data['skin']}, pelo {data['hair']})")
     if preview:
         preview.mkdir(parents=True, exist_ok=True)
         dbg = tex.copy()
@@ -261,15 +337,21 @@ def main():
     ap.add_argument("--ids", nargs="*")
     ap.add_argument("--z", type=float, default=1.0, help="escala de la profundidad (menos = cara más plana/suave)")
     ap.add_argument("--foto", help="foto para la textura (nombre de archivo); si no, la mejor frontal")
+    ap.add_argument("--nene", action="store_true", help="leve deformación infantil (frente alta, mentón corto, ojos +8%%)")
+    ap.add_argument("--ojeras", type=float, default=0.0, help="aclarar ojeras/cuencas (0..1)")
+    ap.add_argument("--calido", type=float, default=0.0, help="tono más cálido (0..1)")
+    ap.add_argument("--luz", type=float, help=f"luminancia media de la piel (por defecto {pc.TARGET_L})")
     ap.add_argument("--preview")
     a = ap.parse_args()
+    if a.luz:
+        pc.TARGET_L = a.luz
     inp = Path(a.input)
     det = pc.Detector()
     for d in sorted(x for x in inp.iterdir() if x.is_dir() and not x.name.startswith("_")):
         if a.ids and d.name not in a.ids:
             continue
         print(f"[{d.name}]")
-        build(det, d, Path(a.output), a.z, Path(a.preview) if a.preview else None, a.foto)
+        build(det, d, Path(a.output), a.z, Path(a.preview) if a.preview else None, a.foto, a.nene, a.ojeras, a.calido)
 
 
 if __name__ == "__main__":

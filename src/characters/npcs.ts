@@ -5,7 +5,7 @@ import type { CharactersApi, GameContext, RoadPath } from '../core/types';
 import { CHARACTERS, type CharacterDef } from '../core/config';
 import { buildFromLook, type HumanoidRigEx } from './humanoid';
 import { DEFAULT_LINES, LINES, lookFor, randomLook, spokenFor, type Line, type Lines, type Look, type Spoken } from './styles';
-import { disposeSprite, makeBubble, makeLabel } from './sprites';
+import { disposeSprite, makeBubble, makeLabel, makePortrait } from './sprites';
 
 // ---------------------------------------------------------------- índice de calles
 const SKIP_KINDS = /motorway|trunk|rail|river|waterway|construction|proposed/;
@@ -94,6 +94,8 @@ interface Npc {
   speed: number;
   curSpeed: number;
   label: THREE.Sprite | null;
+  portrait: THREE.Sprite | null;
+  lookV: THREE.Vector3;
   bubble: THREE.Sprite | null;
   bubbleT: number;
   pendingLine: 'greet' | 'eagle' | null;
@@ -505,12 +507,17 @@ export function createCharactersImpl(): CharactersApi {
       road: -1, idx: 0, dir: 1, free: null,
       offset: 2.2 + Math.random() * 2.2,
       speed: (look.build === 'kid' ? 1.0 : 1.25) * (0.85 + Math.random() * 0.3), curSpeed: 0,
-      label: null, bubble: null, bubbleT: 0, pendingLine: null, lastLine: '', animAcc: 0, hiddenT: 0, stuckT: 0,
+      label: null, portrait: null, lookV: new THREE.Vector3(), bubble: null, bubbleT: 0, pendingLine: null, lastLine: '', animAcc: 0, hiddenT: 0, stuckT: 0,
     };
     if (look.showLabel && look.label) {
       n.label = makeLabel(look.label, look.shirt);
-      n.label.position.y = look.heightM + 0.15;
+      n.label.position.y = rig.topY + 0.14;
       rig.root.add(n.label);
+    }
+    if (family && look.ring && rig.hasPhoto) {
+      n.portrait = makePortrait(look.id, look.ring);
+      n.portrait.visible = false;
+      rig.root.add(n.portrait);
     }
     ctx.scene.add(rig.root);
     return n;
@@ -599,6 +606,9 @@ export function createCharactersImpl(): CharactersApi {
           continue;
         }
         think(n, dt);
+        // la siguen con la mirada cuando anda cerca (la familia desde más lejos)
+        if (!playerFlying() && distH < (n.family ? 12 : 5)) n.rig.lookAt = n.lookV.set(p.x, p.y + 0.82, p.z);
+        else n.rig.lookAt = null;
         if (n.voicePending) {
           if (n.state !== 'greet' && n.state !== 'lookup') n.voicePending = null;
           else {
@@ -638,14 +648,26 @@ export function createCharactersImpl(): CharactersApi {
         const every = !vis ? 0.25 : dc > 70 ? 0.1 : dc > 35 ? 0.05 : 0;
         if (root.visible && n.animAcc >= every) { n.rig.update(n.animAcc); n.animAcc = 0; }
 
+        // de cerca: etiqueta con el nombre; de lejos (>6 m): retrato redondo de tamaño casi fijo en pantalla
         if (n.label) {
-          const show = dc < 30 && !n.bubble; // la etiqueta se oculta mientras habla
+          const show = dc < (n.portrait ? 9 : 30) && !n.bubble; // la etiqueta se oculta mientras habla
           n.label.visible = show;
           if (show) {
             const k = Math.max(1, dc / 9);
             const img = n.label.material.map!.image as HTMLCanvasElement;
             n.label.scale.set((0.26 * k * img.width) / img.height, 0.26 * k, 1);
-            n.label.material.opacity = THREE.MathUtils.clamp((30 - dc) / 6, 0, 1);
+            n.label.material.opacity = n.portrait ? THREE.MathUtils.clamp((9 - dc) / 2, 0, 1) : THREE.MathUtils.clamp((30 - dc) / 6, 0, 1);
+          }
+        }
+        if (n.portrait) {
+          const a = THREE.MathUtils.clamp((dc - 6) / 3, 0, 1);
+          n.portrait.visible = a > 0.01 && !n.bubble && dc < 260;
+          if (n.portrait.visible) {
+            const sz = THREE.MathUtils.clamp(0.075 * dc, 0.5, 9);
+            const img = n.portrait.material.map!.image as HTMLCanvasElement;
+            n.portrait.scale.set((sz * img.width) / img.height, sz, 1);
+            n.portrait.position.y = n.rig.topY + 0.12 + 0.006 * dc;
+            n.portrait.material.opacity = a;
           }
         }
         if (n.bubble) {
@@ -654,7 +676,7 @@ export function createCharactersImpl(): CharactersApi {
           const k = Math.max(1, dc / 7);
           const h = 0.0042 * img.height * k;
           n.bubble.scale.set((h * img.width) / img.height, h, 1);
-          n.bubble.position.y = n.look.heightM + 0.15;
+          n.bubble.position.y = n.rig.topY + 0.14;
           n.bubble.material.opacity = Math.min(1, n.bubbleT * 2);
           if (n.bubbleT <= 0) { root.remove(n.bubble); disposeSprite(n.bubble); n.bubble = null; }
         }

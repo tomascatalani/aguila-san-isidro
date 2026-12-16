@@ -50,3 +50,14 @@ python3 scripts/faces/cabezas_3d.py --ids giuli --z 0.85                # cara m
 - Luz pareja entre personas y piel lisa alrededor del óvalo (el cráneo del juego se suelda ahí sin costura).
 - Cráneo, orejas, pelo (forma por persona en `HAIR` de `src/characters/head3d.ts`) y barba se arman en el juego.
 - Si falta el `.head.json`, el juego usa la figurita `<id>.png` (y si tampoco está, la cara dibujada).
+- Retoques opcionales: `--nene` (frente más alta, mentón corto, ojos +8 %, cachetes: look de nene chico),
+  `--ojeras 0..1` (aclara ojeras/cuencas hacia el tono de la mejilla), `--calido 0..1` (tono más cálido),
+  `--luz L` (luminancia media de la piel; por defecto 148). Siempre agrega brillito en las pupilas y un enfoque suave.
+
+Comandos con los que están generadas las cabezas actuales:
+```bash
+python3 scripts/faces/cabezas_3d.py --ids tom --foto IMG_1533.jpg --z 1.1
+python3 scripts/faces/cabezas_3d.py --ids barbara --foto IMG_1781.jpg --z 1.05 --ojeras 0.4
+python3 scripts/faces/cabezas_3d.py --ids giuli --foto IMG_0122.jpg --z 0.7 --ojeras 1 --calido 1 --luz 162
+python3 scripts/faces/cabezas_3d.py --ids nena --foto IMG_2972-solo-nena.jpg --z 0.8 --nene --luz 160 --calido 0.6
+```
