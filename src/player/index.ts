@@ -118,7 +118,7 @@ export function createPlayer(): PlayerApi {
   // ---------- mundo (tolerante a errores) ----------
   const W = () => ctx.world;
   // memo por cuadro: en el mundo real estas consultas pueden ser raycasts contra teselas
-  const memoG = new Map<number, number>(), memoS = new Map<number, number>(), memoB = new Map<number, boolean>();
+  const memoG = new Map<number, number>(), memoS = new Map<number, number>(), memoB = new Map<number, boolean>(), memoL = new Map<number, number>();
   const key = (x: number, z: number) => Math.round(x * 20) * 1e7 + Math.round(z * 20);
   const ground = (x: number, z: number) => {
     const k = key(x, z); const m = memoG.get(k); if (m !== undefined) return m;
@@ -137,16 +137,31 @@ export function createPlayer(): PlayerApi {
     memoB.set(k, v); return v;
   };
   /** altura donde se apoya la nena: el techo si está arriba de un edificio, si no el suelo */
+  /** Altura de lo sólido en (x,z): suelo si está libre; si está bloqueado, el obstáculo bajo (auto, banco,
+   *  cerco…) cuando el mundo lo informa, si no el techo. Una copa de árbol sobre un auto NO es techo. */
+  const solid = (x: number, z: number) => {
+    if (!isBlk(x, z)) return ground(x, z);
+    const k = key(x, z); const m = memoL.get(k); if (m !== undefined) return m;
+    const g = ground(x, z);
+    let v = NaN;
+    const w = W();
+    if (typeof w.lowObstacleHeight === 'function') { try { v = w.lowObstacleHeight(x, z); } catch { /* */ } }
+    if (!(Number.isFinite(v) && v > g + 0.05)) {
+      const sf = surface(x, z);
+      v = sf > g + 0.05 ? sf : g + 30; // bloqueado sin altura conocida (p.ej. tronco sin copa): pared alta
+    }
+    memoL.set(k, v); return v;
+  };
   function support(x: number, z: number, y: number) {
-    if (isBlk(x, z)) { const s = surface(x, z); if (y >= s - 0.6) return s; }
+    if (isBlk(x, z)) { const s = solid(x, z); if (y >= s - 0.6) return s; }
     return ground(x, z);
   }
   const RING = [[1, 0], [-1, 0], [0, 1], [0, -1]];
   function blockedAt(x: number, z: number, y: number, r = BODY_R) {
-    if (r <= 0) return isBlk(x, z) && y < surface(x, z) - 0.6;
+    if (r <= 0) return isBlk(x, z) && y < solid(x, z) - 0.6;
     for (const [dx, dz] of RING) {
       const px = x + dx * r, pz = z + dz * r;
-      if (isBlk(px, pz) && y < surface(px, pz) - 0.6) return true;
+      if (isBlk(px, pz) && y < solid(px, pz) - 0.6) return true;
     }
     return false;
   }
@@ -155,13 +170,17 @@ export function createPlayer(): PlayerApi {
     p.x = clamp(p.x, B.minX + m, B.maxX - m);
     p.z = clamp(p.z, B.minZ + m, B.maxZ - m);
   }
-  const isWaterAt = (x: number, z: number) => { const sg = surface(x, z) - ground(x, z); return sg > 0.3 && sg < 2.5 && !isBlk(x, z); };
+  const isWaterAt = (x: number, z: number) => {
+    const w = W();
+    if (typeof w.isWater === 'function') { try { return !!w.isWater(x, z); } catch { /* */ } }
+    if (typeof w.waterLevel === 'number' && Number.isFinite(w.waterLevel)) return !isBlk(x, z) && ground(x, z) < w.waterLevel - 0.1;
+    const sg = surface(x, z) - ground(x, z); return sg > 0.3 && sg < 2.5 && !isBlk(x, z);
+  };
   /** sin agua alrededor (orilla): el agua es superficie plana sobre el lecho, sin edificio */
   function dryRing(x: number, z: number) {
     for (let j = 0; j < 4; j++) {
       const b = (j / 4) * TAU, px = x + Math.cos(b) * 4, pz = z + Math.sin(b) * 4;
-      const sg = surface(px, pz) - ground(px, pz);
-      if (sg > 0.3 && sg < 2.5 && !isBlk(px, pz)) return false; // agua (las copas de árboles quedan más altas)
+      if (isWaterAt(px, pz)) return false;
     }
     return true;
   }
@@ -175,7 +194,7 @@ export function createPlayer(): PlayerApi {
         if (!inBounds(x, z, 6)) continue;
         if (isBlk(x, z)) continue;
         // seco: la superficie coincide con el suelo (en el río la superficie es el agua, por encima del lecho)
-        if (dry && (surface(x, z) - ground(x, z) > 0.3 || !dryRing(x, z))) continue;
+        if (dry && (surface(x, z) - ground(x, z) > 0.3 || isWaterAt(x, z) || !dryRing(x, z))) continue;
         let ok = true;
         for (let j = 0; j < 6 && ok; j++) { const b = (j / 6) * TAU; if (isBlk(x + Math.cos(b) * clearR, z + Math.sin(b) * clearR)) ok = false; }
         if (ok) return { x, z };
@@ -268,7 +287,7 @@ export function createPlayer(): PlayerApi {
   /** "Paracaídas mágico": bajada guiada de 1,2–3,2 s a un lugar libre del suelo, con chispas. */
   function startLanding() {
     const h = pos.y - surface(pos.x, pos.z);
-    if (h < 2.5 && !isBlk(pos.x, pos.z) && surface(pos.x, pos.z) - ground(pos.x, pos.z) < 0.3) { startToWalk(); return; }
+    if (h < 2.5 && !isBlk(pos.x, pos.z) && !isWaterAt(pos.x, pos.z) && surface(pos.x, pos.z) - ground(pos.x, pos.z) < 0.3) { startToWalk(); return; }
     const fx_ = Math.sin(heading), fz = -Math.cos(heading);
     const ahead = clamp(h * 0.35, 4, 50);
     const cx = pos.x + fx_ * ahead, cz = pos.z + fz * ahead;
@@ -400,7 +419,7 @@ export function createPlayer(): PlayerApi {
     if (blockedAt(pos.x, pos.z, pos.y, 0)) {
       const f = findFreeGround(pos.x, pos.z, 30, 0.8);
       if (f) { pos.x = f.x; pos.z = f.z; pos.y = ground(f.x, f.z); }
-      else pos.y = surface(pos.x, pos.z);
+      else pos.y = solid(pos.x, pos.z);
       vel.set(0, 0, 0);
     }
 
@@ -688,7 +707,7 @@ export function createPlayer(): PlayerApi {
 
   // ---------- cámara ----------
   const camHit = (x: number, y: number, z: number) =>
-    y < ground(x, z) + 0.25 || (isBlk(x, z) && y < surface(x, z) + 0.25);
+    y < ground(x, z) + 0.25 || (isBlk(x, z) && y < solid(x, z) + 0.25);
   /** distancia libre desde target en dirección dir (puede acercarse hasta casi la cabeza) */
   function clipDistance(target: THREE.Vector3, dir: THREE.Vector3, dist: number, g0: number) {
     // pasos gruesos + refinamiento; el terreno se interpola entre los extremos (es suave)
@@ -696,7 +715,7 @@ export function createPlayer(): PlayerApi {
     const hit = (d: number) => {
       const x = target.x + dir.x * d, y = target.y + dir.y * d, z = target.z + dir.z * d;
       if (y < g0 + (g1 - g0) * (d / dist) + 0.25) return true;
-      return isBlk(x, z) && y < surface(x, z) + 0.25;
+      return isBlk(x, z) && y < solid(x, z) + 0.25;
     };
     const step = 0.45;
     let prev = 0;
@@ -758,7 +777,7 @@ export function createPlayer(): PlayerApi {
       let free = true;
       for (let k = 1; k < 14 && free; k++) {
         const u = k / 14, x = cx + (fr.x - cx) * u, y = cy + (py - cy) * u, z = cz + (fr.z - cz) * u;
-        if (isBlk(x, z) && y < surface(x, z)) free = false;
+        if (isBlk(x, z) && y < solid(x, z)) free = false;
       }
       opts.push({ yaw, free, clear, turn: Math.abs(wrap(yaw - camYaw)), side });
     }
@@ -852,7 +871,7 @@ export function createPlayer(): PlayerApi {
     camPos.copy(camTarget).addScaledVector(back, camDist);
     // piso: solo el terreno (y el techo únicamente si la nena está parada arriba de ese techo)
     let floor = g0 + 0.25;
-    if (!farAbove && isBlk(camPos.x, camPos.z)) { const s = surface(camPos.x, camPos.z); if (camTarget.y > s) floor = Math.max(floor, s + 0.25); }
+    if (!farAbove && isBlk(camPos.x, camPos.z)) { const s = solid(camPos.x, camPos.z); if (camTarget.y > s) floor = Math.max(floor, s + 0.25); }
     if (camPos.y < floor) camPos.y = floor;
     camInit = true;
 
@@ -950,7 +969,7 @@ export function createPlayer(): PlayerApi {
     update(dtIn: number) {
       if (!ctx || !rig) return;
       const dt = Number.isFinite(dtIn) ? clamp(dtIn, 0, 0.1) : 0;
-      memoG.clear(); memoS.clear(); memoB.clear();
+      memoG.clear(); memoS.clear(); memoB.clear(); memoL.clear();
       const inp = ctx.input;
       // mirar 360°: se consume el delta
       const ldx = num(inp.look.dx), ldy = num(inp.look.dy);
