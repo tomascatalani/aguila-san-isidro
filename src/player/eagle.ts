@@ -11,12 +11,13 @@ export interface EagleModel {
   update(dt: number, flap: number, rate: number, tuck: number): void;
 }
 
-const WINGSPAN_M = 2.5;
+const WINGSPAN_M = 2.8;
 
 const C_BROWN = new THREE.Color('#3b2414');
 const C_BROWN_DARK = new THREE.Color('#24160c');
 const C_WHITE = new THREE.Color('#f4f1ea');
 const C_YELLOW = new THREE.Color('#f2b41b');
+const C_EYE = new THREE.Color('#2a1a08');
 
 export async function loadEagle(castShadow: boolean): Promise<EagleModel> {
   try {
@@ -40,45 +41,77 @@ async function loadStorkEagle(castShadow: boolean): Promise<EagleModel> {
   const n = pos.count;
   const morphs = (geo.morphAttributes.position ?? []) as THREE.BufferAttribute[];
 
-  // Clasificación por color original (cigüeña: blanco, puntas negras, pico/patas rojos) y posición.
-  // La cabeza está en +Z (pico hasta z=92), cola en -Z, patas colgando hacia atrás en y≈-4.
+  // Vértices ancla (sus deltas de animación los heredan las piezas nuevas para moverse con el cuerpo)
+  const nearest = (tx: number, ty: number, tz: number, ok: (i: number) => boolean) => {
+    let best = 0, bd = Infinity;
+    for (let i = 0; i < n; i++) {
+      if (!ok(i)) continue;
+      const d = (pos.getX(i) - tx) ** 2 + (pos.getY(i) - ty) ** 2 + (pos.getZ(i) - tz) ** 2;
+      if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+  };
+  const isRedAt = (i: number) => col.getX(i) > 0.5 && col.getY(i) < 0.3;
+  const headAnchor = nearest(0, 10, 14, (i) => !isRedAt(i));
+  const tailAnchor = nearest(0, 2, -20, (i) => !isRedAt(i));
+  const copyDeltas = (i: number, from: number) => { for (const mt of morphs) mt.setXYZ(i, mt.getX(from), mt.getY(from), mt.getZ(from)); };
+
+  // Cigüeña -> águila: el cuello/cabeza/pico originales se colapsan dentro de una cabeza nueva,
+  // la cola de palito y las patas largas se colapsan bajo una cola en abanico nueva.
   for (let i = 0; i < n; i++) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    const r = col.getX(i), g = col.getY(i);
-    const isRed = r > 0.5 && g < 0.3;
-    const isBlack = r < 0.05;
-    let c: THREE.Color;
-    let nz = z, ny = y;
-    if (isRed && z > 40) {
-      // pico: más corto y curvado hacia abajo (gancho)
-      c = C_YELLOW;
-      const t = Math.max(0, z - 66);
-      nz = 66 + t * 0.38;
-      ny = y - t * 0.22;
+    const isRed = isRedAt(i);
+    const isBlack = col.getX(i) < 0.05;
+    let c: THREE.Color = C_BROWN;
+    let nx = x, ny = y, nz = z;
+    if (z > 14 && Math.abs(x) < 12) {
+      c = C_WHITE;
+      nx = x * 0.5; ny = 10 + (y - 10) * 0.35; nz = 14 + (z - 14) * 0.15;
+      copyDeltas(i, headAnchor);
     } else if (isRed) {
-      // patas: recogidas bajo la cola, cortas
       c = C_YELLOW;
-      if (z < -10) nz = -10 + (z + 10) * 0.18;
-      ny = Math.max(y, -5);
+      nx = x * 0.6; ny = Math.max(y, -3); nz = -19 + Math.max(-4, (z + 19) * 0.08);
+      copyDeltas(i, tailAnchor);
+    } else if (!isBlack && z < -20 && Math.abs(x) < 14) {
+      c = C_WHITE;
+      nx = x * 0.5; nz = Math.max(z, -26);
+      copyDeltas(i, tailAnchor);
     } else if (isBlack) {
       c = Math.abs(x) > 40 ? C_BROWN_DARK : C_BROWN;
     } else {
-      // plumaje blanco de la cigüeña -> cabeza/cuello blancos, cola blanca, resto marrón
-      if (z > 30) c = C_WHITE;
-      else if (z < -22 && Math.abs(x) < 14) c = C_WHITE;
-      else c = Math.abs(x) > 55 ? C_BROWN_DARK : C_BROWN;
+      c = Math.abs(x) > 55 ? C_BROWN_DARK : C_BROWN;
     }
-    // cuello más corto (águila), cabeza más compacta
-    if (nz > 22) nz = 22 + (nz - 22) * 0.62;
-    pos.setXYZ(i, x, ny, nz);
-    // variación leve para que no sea plano
+    pos.setXYZ(i, nx, ny, nz);
     const v = 0.9 + 0.2 * Math.abs(Math.sin(i * 12.9898) * 43758.5453 % 1);
     col.setXYZ(i, c.r * v, c.g * v, c.b * v);
-    // los morphs son deltas: comprimir también el delta del cuello/pico en Z
-    if (z > 22) for (const mt of morphs) mt.setZ(i, mt.getZ(i) * 0.62);
   }
-  pos.needsUpdate = true;
-  col.needsUpdate = true;
+
+  // Piezas nuevas (unidades del modelo: envergadura ~197, cuerpo z -24..16)
+  const parts: { g: THREE.BufferGeometry; c: THREE.Color; a: number }[] = [];
+  const head = new THREE.SphereGeometry(7.2, 10, 8);
+  head.scale(1, 0.95, 1.35); head.translate(0, 11, 23);
+  parts.push({ g: head, c: C_WHITE, a: headAnchor });
+  const brow = new THREE.SphereGeometry(4, 8, 6); brow.scale(1.6, 0.6, 1.2); brow.translate(0, 15, 27);
+  parts.push({ g: brow, c: C_WHITE, a: headAnchor });
+  const beak = new THREE.ConeGeometry(3.2, 11, 7); beak.rotateX(Math.PI / 2); beak.translate(0, 10, 36);
+  parts.push({ g: beak, c: C_YELLOW, a: headAnchor });
+  const hook = new THREE.ConeGeometry(1.6, 4.5, 6); hook.rotateX(Math.PI * 0.85); hook.translate(0, 8.6, 40.6);
+  parts.push({ g: hook, c: C_YELLOW, a: headAnchor });
+  for (const sx of [-1, 1]) {
+    const eye = new THREE.SphereGeometry(1.3, 6, 5); eye.translate(sx * 5.4, 13, 29);
+    parts.push({ g: eye, c: C_EYE, a: headAnchor });
+  }
+  const fan = new THREE.Shape();
+  fan.moveTo(-6, -16); fan.lineTo(6, -16); fan.lineTo(16, -40); fan.lineTo(9, -46);
+  fan.lineTo(0, -48); fan.lineTo(-9, -46); fan.lineTo(-16, -40); fan.lineTo(-6, -16);
+  const tail = new THREE.ExtrudeGeometry(fan, { depth: 2.6, bevelEnabled: false });
+  tail.rotateX(Math.PI / 2); tail.translate(0, 4, 0);
+  parts.push({ g: tail, c: C_WHITE, a: tailAnchor });
+  for (const sx of [-1, 1]) {
+    const foot = new THREE.BoxGeometry(2.6, 2.2, 6); foot.translate(sx * 3.2, -2, -20);
+    parts.push({ g: foot, c: C_YELLOW, a: tailAnchor });
+  }
+  appendParts(geo, parts);
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
 
@@ -86,7 +119,7 @@ async function loadStorkEagle(castShadow: boolean): Promise<EagleModel> {
   m.castShadow = castShadow;
   m.frustumCulled = false;
 
-  const box = new THREE.Box3().setFromBufferAttribute(pos);
+  const box = new THREE.Box3().setFromBufferAttribute(geo.getAttribute('position') as THREE.BufferAttribute);
   const span = box.max.x - box.min.x;
   const s = WINGSPAN_M / span;
   const inner = new THREE.Group();
@@ -162,4 +195,45 @@ function proceduralEagle(castShadow: boolean): EagleModel {
       root.scale.x = 1 - 0.35 * tuck;
     },
   };
+}
+
+/** Agrega geometrías (posición + índice) a una malla indexada con colores y morph targets relativos.
+ *  Cada pieza copia los deltas de animación de su vértice ancla, así se mueve pegada al cuerpo. */
+function appendParts(geo: THREE.BufferGeometry, parts: { g: THREE.BufferGeometry; c: THREE.Color; a: number }[]) {
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  const col = geo.getAttribute('color') as THREE.BufferAttribute;
+  const uv = geo.getAttribute('uv') as THREE.BufferAttribute | undefined;
+  const morphs = (geo.morphAttributes.position ?? []) as THREE.BufferAttribute[];
+  const base = pos.count;
+  const idx = geo.index;
+  let total = base, totalIdx = idx ? idx.count : base;
+  const prepared = parts.map((p) => {
+    const g = p.g.index ? p.g : p.g.toNonIndexed();
+    const pp = g.getAttribute('position');
+    const ii = g.index ? Array.from(g.index.array) : Array.from({ length: pp.count }, (_, k) => k);
+    total += pp.count; totalIdx += ii.length;
+    return { pp, ii, c: p.c, a: p.a };
+  });
+  const P = new Float32Array(total * 3); P.set(pos.array as Float32Array);
+  const C = new Float32Array(total * 3); C.set(col.array as Float32Array);
+  const U = new Float32Array(total * 2); if (uv) U.set(uv.array as Float32Array);
+  const M = morphs.map((m) => { const a = new Float32Array(total * 3); a.set(m.array as Float32Array); return a; });
+  const I = new Uint32Array(totalIdx);
+  if (idx) I.set(idx.array as ArrayLike<number>); else for (let k = 0; k < base; k++) I[k] = k;
+  let v = base, w = idx ? idx.count : base;
+  for (const p of prepared) {
+    for (let k = 0; k < p.pp.count; k++) {
+      P[(v + k) * 3] = p.pp.getX(k); P[(v + k) * 3 + 1] = p.pp.getY(k); P[(v + k) * 3 + 2] = p.pp.getZ(k);
+      C[(v + k) * 3] = p.c.r; C[(v + k) * 3 + 1] = p.c.g; C[(v + k) * 3 + 2] = p.c.b;
+      morphs.forEach((m, t) => { M[t][(v + k) * 3] = m.getX(p.a); M[t][(v + k) * 3 + 1] = m.getY(p.a); M[t][(v + k) * 3 + 2] = m.getZ(p.a); });
+    }
+    for (const q of p.ii) I[w++] = q + v;
+    v += p.pp.count;
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(P, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(C, 3));
+  if (uv) geo.setAttribute('uv', new THREE.BufferAttribute(U, 2));
+  geo.deleteAttribute('normal');
+  geo.morphAttributes.position = M.map((a) => new THREE.BufferAttribute(a, 3));
+  geo.setIndex(new THREE.BufferAttribute(I, 1));
 }
