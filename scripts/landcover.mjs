@@ -176,11 +176,13 @@ export function bakeLandcover(o) {
     const [cx, cz] = centroid(b.ring);
     const hsh = hash2(Math.round(cx * 7), Math.round(cz * 7));
     let c;
-    if (b.kind === 'house' || b.kind === 'roof') c = (b.roof & 1) ? (hsh < 0.25 ? C.ROOF_RED : hsh < 0.8 ? C.ROOF_TILE : C.ROOF_FLAT) : (hsh < 0.3 ? C.ROOF_TILE : C.ROOF_FLAT);
+    if (b.kind === 'house' || b.kind === 'roof') c = (b.roof & 1) ? (hsh < 0.3 ? C.ROOF_RED : hsh < 0.86 ? C.ROOF_TILE : C.ROOF_DARK) : C.ROOF_FLAT;
     else if (b.kind === 'apartments' || b.kind === 'commercial') c = hsh < 0.5 ? C.ROOF_DARK : C.ROOF_FLAT;
     else if (b.kind === 'church') c = C.ROOF_RED;
     else c = C.ROOF_FLAT;
-    fillPoly([b.ring], c, Math.floor(hash2(Math.round(cz * 5), Math.round(cx * 5)) * 4));
+    // achicado ~1.2 m: con filtrado lineal el color del techo no se derrama fuera de las paredes 3D
+    const shrunk = b.ring.map(([x, z]) => { const dx = cx - x, dz = cz - z, d = Math.hypot(dx, dz) || 1, k = Math.min(1.2, d * 0.3) / d; return [x + dx * k, z + dz * k]; });
+    fillPoly([shrunk], c, Math.floor(hash2(Math.round(cz * 5), Math.round(cx * 5)) * 4));
   }
 
   // 7) tonos por ruido

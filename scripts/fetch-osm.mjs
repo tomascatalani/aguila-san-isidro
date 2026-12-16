@@ -272,8 +272,16 @@ for (const a of areas) {
       else h = area < 150 ? rr(5, 7) : area < 500 ? rr(6, 8.5) : rr(7, 10);
     }
     if (kind === 'yes') kind = area < 300 ? 'house' : 'commercial';
+    // San Isidro es de casas bajas: lo de 1–2 plantas (o sin dato y huella chica) se dibuja como casa con techo inclinado;
+    // lo de 3+ plantas, como departamentos. Los comercios bajos quedan como comercio (vidriera + toldo).
+    const lv = !isNaN(levels) ? levels : !isNaN(parseFloat(t.height)) ? parseFloat(t.height) / 3 : NaN;
+    if (['house', 'commercial', 'apartments', 'civic'].includes(kind)) {
+      if ((lv <= 2 || (isNaN(lv) && area < 350)) && !(kind === 'commercial' && (t.shop || area > 250)) && kind !== 'civic') {
+        kind = 'house'; const fl = !isNaN(lv) ? Math.max(1, Math.round(lv)) : (rnd() < 0.55 ? 2 : 1); h = fl === 1 ? 3.0 : fl * 2.85;
+      } else if (lv >= 3 && kind !== 'civic') { kind = 'apartments'; h = !isNaN(parseFloat(t.height)) ? parseFloat(t.height) : lv * 2.9 + 0.6; }
+    }
     let minH = parseFloat(t.min_height); if (isNaN(minH)) minH = !isNaN(parseFloat(t['building:min_level'])) ? parseFloat(t['building:min_level']) * 3 : 0;
-    const roof = t['roof:shape'] === 'gabled' || t['roof:shape'] === 'hipped' || (kind === 'house' && ring.length <= 6 && area < 260 && rnd() < 0.55) ? 1 : 0;
+    const roof = t['roof:shape'] === 'flat' && kind !== 'house' ? 0 : (kind === 'house' || kind === 'church' || t['roof:shape'] === 'gabled' || t['roof:shape'] === 'hipped' || (kind === 'civic' && area < 900)) ? 1 : 0;
     buildings.push({ ring, h: Math.min(h, 120), minH, kind, roof });
     fillRings([ring], BLD);
   }
@@ -421,10 +429,10 @@ for (const r of roadsOut) {
         const px = a[0] + ux * (s + front / 2), pz = a[1] + uz * (s + front / 2);
         s += front;
         if (!inBounds(px, pz) || slopeAt(px, pz) > 0.25) continue;
-        const tall = main && urban && rnd() < 0.18;
-        const commercial = urban && (main || rnd() < 0.3);
-        const width = tall ? front * rr(0.9, 1.0) : commercial ? front * rr(0.92, 1.0) : front * rr(0.55, 0.8);
-        const depth = tall ? rr(14, 22) : commercial ? rr(12, 22) : rr(9, 15);
+        const tall = main && cd < 700 && rnd() < 0.12;
+        const commercial = !tall && main && urban && rnd() < 0.55;
+        const width = tall ? front * rr(0.9, 1.0) : commercial ? front * rr(0.92, 1.0) : front * rr(0.5, 0.7);
+        const depth = tall ? rr(14, 22) : commercial ? rr(12, 22) : rr(8, 12);
         const setback = r.w / 2 + 3 + (commercial || tall ? 0.3 : rr(2, 6));
         const cx = px + nx * (setback + depth / 2), cz = pz + nz * (setback + depth / 2);
         if (!rectFree(cx, cz, ux, uz, width / 2 + 0.6, depth / 2 + 0.6, BLD | ROAD | WATER | NOHOUSE | RAIL)) continue;
@@ -434,9 +442,22 @@ for (const r of roadsOut) {
         let h, kind, roof = 0;
         if (tall) { h = Math.round(rr(4, 11)) * 3 + 1; kind = 'apartments'; }
         else if (commercial) { h = rnd() < 0.5 ? rr(4, 4.5) : rnd() < 0.7 ? rr(7, 8) : rr(10, 11); kind = 'commercial'; roof = 0; }
-        else { const fl = rnd(); h = fl < 0.4 ? rr(3.6, 4.4) : fl < 0.92 ? rr(6.2, 7.2) : rr(9, 10); kind = 'house'; roof = rnd() < 0.55 ? 1 : 0; }
+        else { h = rnd() < 0.42 ? 3.0 : 5.75; kind = 'house'; roof = 1; }
         fillRings([ring], BLD);
-        procHouses.push({ ring, h, minH: 0, kind, roof: roof | 2, front: true }); // bit 2: el lado 0-1 da a la calle
+        // bits de 'roof': 1 techo inclinado, 2 el lado 0-1 da a la calle, 4 anexo (garaje/ala); bits 8+: jardín al frente (m)
+        const garden = Math.max(0, Math.min(31, Math.round(setback - (r.w / 2 + 2.75))));
+        procHouses.push({ ring, h, minH: 0, kind, roof: roof | 2 | (garden << 8), front: true });
+        // ala/garaje de una planta al costado, un poco retirado
+        if (kind === 'house' && rnd() < 0.55) {
+          const sd = rnd() < 0.5 ? 1 : -1, aw = rr(3.2, 4.4), ad = rr(5.5, Math.min(8.5, depth)), back = rr(0.8, 2.5);
+          const acx = cx + ux * sd * (hw + aw / 2 + 0.05) + nx * (back - (depth - ad) / 2), acz = cz + uz * sd * (hw + aw / 2 + 0.05) + nz * (back - (depth - ad) / 2);
+          if (rectFree(acx, acz, ux, uz, aw / 2 + 0.3, ad / 2 + 0.3, BLD | ROAD | WATER | NOHOUSE | RAIL)) {
+            const ahw = aw / 2, ahd = ad / 2;
+            const ar = [[acx - ux * ahw - nx * ahd, acz - uz * ahw - nz * ahd], [acx + ux * ahw - nx * ahd, acz + uz * ahw - nz * ahd], [acx + ux * ahw + nx * ahd, acz + uz * ahw + nz * ahd], [acx - ux * ahw + nx * ahd, acz - uz * ahw + nz * ahd]];
+            fillRings([ar], BLD);
+            procHouses.push({ ring: ar, h: 2.7, minH: 0, kind: 'house', roof: (rnd() < 0.45 ? 1 : 0) | 2 | 4, front: true });
+          }
+        }
         // fondo del lote: árboles y quizás pileta
         if (!commercial && !tall) {
           const back = setback + depth + rr(3, 10);
