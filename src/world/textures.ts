@@ -259,3 +259,56 @@ export function roofTileGreyTexture(): THREE.CanvasTexture {
   g.fillStyle = '#e0e0e0'; g.fillRect(0, 0, W * 0.1, W * 0.1); // zona lisa (techos planos y chimeneas)
   return tex(c);
 }
+
+/** Sillería de la Catedral (revoque símil piedra rosado-grisáceo). Tile = 4×4 m, hiladas de 0.5 m. */
+export function cathedralStoneTexture(): THREE.CanvasTexture {
+  const W = 256; const [c, g] = canvas(W, W);
+  g.fillStyle = '#b89a8c'; g.fillRect(0, 0, W, W);
+  const rowH = W / 8;
+  for (let r = 0; r < 8; r++) {
+    let x = -rnd() * 40;
+    while (x < W) {
+      const bw = 50 + rnd() * 50;
+      const k = 0.9 + rnd() * 0.16;
+      g.fillStyle = `rgb(${Math.round(206 * k)},${Math.round(170 * k)},${Math.round(152 * k)})`;
+      g.fillRect(x + 1, r * rowH + 1, bw - 2, rowH - 2);
+      if (x + bw > W) g.fillRect(x + 1 - W, r * rowH + 1, bw - 2, rowH - 2);
+      x += bw;
+    }
+  }
+  noise(g, W, W, 16, 1); noise(g, W, W, 10, 4);
+  // manchas de humedad/hollín suaves
+  for (let i = 0; i < 14; i++) { g.fillStyle = `rgba(90,80,75,${0.03 + rnd() * 0.05})`; g.beginPath(); g.ellipse(rnd() * W, rnd() * W, 10 + rnd() * 30, 20 + rnd() * 50, 0, 0, 7); g.fill(); }
+  return tex(c, true, 8);
+}
+
+/** Pizarra/cobre verdoso de los techos de la Catedral. Tile = 4×4 m. */
+export function cathedralSlateTexture(): THREE.CanvasTexture {
+  const W = 128; const [c, g] = canvas(W, W);
+  g.fillStyle = '#465f56'; g.fillRect(0, 0, W, W);
+  const rh = 8;
+  for (let r = 0; r < W / rh; r++) for (let x = (r % 2) * 5 - 5; x < W; x += 10) {
+    const k = 0.85 + rnd() * 0.25;
+    g.fillStyle = `rgb(${Math.round(74 * k)},${Math.round(100 * k)},${Math.round(90 * k)})`;
+    g.fillRect(x + 0.5, r * rh + 0.5, 9, rh - 1);
+  }
+  noise(g, W, W, 12, 2);
+  return tex(c, true, 8);
+}
+
+/** Vitral visto desde afuera: mosaico de colores apagados con plomos. Tile = 2×2 m. */
+export function stainedGlassTexture(): THREE.CanvasTexture {
+  const W = 128; const [c, g] = canvas(W, W);
+  g.fillStyle = '#1b1f2c'; g.fillRect(0, 0, W, W);
+  const cols = ['#2d4f8f', '#8f2d34', '#c79a2e', '#2f7552', '#5d3a86', '#3a6fa8', '#a8462e'];
+  const cs = 16;
+  for (let y = 0; y < W; y += cs) for (let x = 0; x < W; x += cs) {
+    g.fillStyle = cols[Math.floor(rnd() * cols.length)];
+    g.globalAlpha = 0.55 + rnd() * 0.4;
+    g.fillRect(x + 1.5, y + 1.5, cs - 3, cs - 3);
+  }
+  g.globalAlpha = 1;
+  g.strokeStyle = 'rgba(20,20,24,0.9)'; g.lineWidth = 2;
+  for (let i = 0; i <= W; i += 32) { g.beginPath(); g.moveTo(0, i); g.lineTo(W, i); g.stroke(); g.beginPath(); g.moveTo(i, 0); g.lineTo(i, W); g.stroke(); }
+  return tex(c, true, 4);
+}
