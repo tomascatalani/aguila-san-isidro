@@ -89,8 +89,12 @@ export class MaquetaGround {
         .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvDetUv = (modelMatrix * vec4(transformed, 1.0)).xz;');
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vDetUv;\nuniform sampler2D detailMap;')
         .replace('#include <map_fragment>', `#include <map_fragment>
-          float dt = texture2D(detailMap, vDetUv / 6.0).r * 0.6 + texture2D(detailMap, vDetUv / 37.0 + 0.31).r * 0.4;
-          diffuseColor.rgb *= 0.72 + 0.56 * dt;`);
+          // pasto: grano fino y nítido (a pie no tiene que verse una mancha); pisos: grano suave
+          float green = clamp((diffuseColor.g - max(diffuseColor.r, diffuseColor.b)) * 9.0, 0.0, 1.0);
+          float dFine = texture2D(detailMap, vDetUv / 1.3).r * 0.55 + texture2D(detailMap, vDetUv / 0.45 + 0.17).r * 0.45;
+          float dSoft = texture2D(detailMap, vDetUv / 6.0).r;
+          float dt = mix(dSoft, dFine, green);
+          diffuseColor.rgb *= mix(0.86 + 0.28 * dt, 0.62 + 0.76 * dt, green);`);
     };
     m.customProgramCacheKey = () => 'maqueta-ground';
     return m;
