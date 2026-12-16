@@ -2,6 +2,8 @@
 // Convención de rumbo asumida: heading 0 = norte (-Z), creciendo en sentido HORARIO (π/2 = este, +X).
 // Adelante = (sin h, -cos h). Si el player usa la convención contraria, cambiar HEADING_SIGN a -1.
 import type { GameContext, Landmark, RoadPath } from '../core/types';
+import { CHARACTERS } from '../core/config';
+import { faceEl, faceImg, faceOk } from './faces';
 
 export const HEADING_SIGN = 1;
 
@@ -23,7 +25,7 @@ export function watchSize(node: HTMLElement, fn: (w: number, h: number) => void)
 export const bearing = (dx: number, dz: number) => Math.atan2(dx, -dz);
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
-export interface Target { x: number; z: number; icon: string }
+export interface Target { x: number; z: number; icon: string; face?: string }
 
 // ----------------------------------------------------------------------------- Brújula
 const PX_PER_RAD = 4 * (180 / Math.PI); // 4 px por grado
@@ -33,6 +35,7 @@ export class Compass {
   private target = el('div', 'ag-compass-target');
   private last = Infinity;
   private lastOff = Infinity;
+  private targetKey = '';
   private half = 0; // medio ancho cacheado (evita forzar layout cada frame)
   constructor() {
     watchSize(this.root, (w) => { this.half = w / 2 - 14; this.lastOff = Infinity; });
@@ -58,7 +61,8 @@ export class Compass {
     if (t) {
       const rel = wrap(bearing(t.x - px, t.z - pz) - h);
       const off = Math.round(Math.max(-this.half, Math.min(this.half, rel * PX_PER_RAD)));
-      if (this.target.textContent !== t.icon) this.target.textContent = t.icon;
+      const k = t.face ?? t.icon;
+      if (this.targetKey !== k) { this.targetKey = k; this.target.replaceChildren(t.face ? faceEl(t.face, t.icon, 'ag-face ag-face-sm') : t.icon); }
       if (off !== this.lastOff) { this.target.style.transform = `translate(calc(-50% + ${off}px),-50%)`; this.lastOff = off; }
       this.target.style.opacity = '1';
     } else this.target.style.opacity = '0';
@@ -212,9 +216,18 @@ export class Minimap {
       let p = toScreen(target.x, target.z);
       const d = Math.hypot(p.x - c, p.y - c), max = c - 14 * dpr;
       if (d > max) p = { x: c + ((p.x - c) / d) * max, y: c + ((p.y - c) / d) * max };
-      g.font = `${20 * dpr}px system-ui,"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
-      g.textBaseline = 'middle';
-      g.fillText(target.icon, p.x, p.y);
+      const img = target.face ? faceImg(target.face) : null;
+      if (img && faceOk(img)) {
+        const R = 13 * dpr;
+        g.save(); g.beginPath(); g.arc(p.x, p.y, R, 0, Math.PI * 2); g.fillStyle = '#fff'; g.fill(); g.clip();
+        g.drawImage(img, p.x - R, p.y - R, R * 2, R * 2); g.restore();
+        g.beginPath(); g.arc(p.x, p.y, R, 0, Math.PI * 2); g.lineWidth = 3 * dpr; g.strokeStyle = '#ff6b00'; g.stroke();
+      } else {
+        if (img) this.lastKey = ''; // la foto todavía carga: volver a dibujar
+        g.font = `${20 * dpr}px system-ui,"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+        g.textBaseline = 'middle';
+        g.fillText(target.icon, p.x, p.y);
+      }
     }
     // Norte en el borde
     const n = toScreen(px, pz - this.range * 2);
@@ -262,6 +275,8 @@ export class Gauges {
 // ----------------------------------------------------------------------------- Lugar más cercano
 export class PlaceToast {
   root = el('div', 'ag-place');
+  /** para la voz: lugar nuevo cercano (y de quién es la casa, si es una casa) */
+  onPlace: (l: Landmark, owner?: string) => void = () => {};
   private current = '';
   private timer = 0;
   private acc = 1;
@@ -278,13 +293,18 @@ export class PlaceToast {
       if (d < bd) { bd = d; best = l; }
     }
     const name = best?.name ?? '';
-    if (name && name !== this.current) {
+    if (best && name !== this.current) {
       this.root.innerHTML = '';
       const pill = el('div', 'ag-place-pill');
-      pill.append(el('small', '', '📍 Estás cerca de'), Object.assign(el('b'), { textContent: name }));
+      const owner = CHARACTERS.find((c) => c.home && c.home === best!.id);
+      if (owner) pill.append(faceEl(owner.id, '🏠', 'ag-face ag-face-place'));
+      const txt = el('div', 'ag-place-txt');
+      txt.append(el('small', '', '📍 Estás cerca de'), Object.assign(el('b'), { textContent: name }));
+      pill.append(txt);
       this.root.append(pill);
       this.root.classList.add('ag-show');
       this.timer = 5;
+      this.onPlace(best, owner?.label ?? owner?.name);
     }
     // se vuelve a mostrar sólo si se alejó y volvió
     this.current = name;

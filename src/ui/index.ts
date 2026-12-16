@@ -6,6 +6,8 @@ import { Compass, Gauges, Minimap, PlaceToast, el } from './hud';
 import { Missions } from './missions';
 import { StartScreen } from './start';
 import { Confetti, sfx, unlockAudio } from './fx';
+import { Voice } from './voice';
+import { faceUrl } from './faces';
 
 export interface UiExtras {
   /** Opcional: main puede informar el progreso de carga ("Cargando edificios…", 0..1). */
@@ -46,8 +48,26 @@ export function createUi(): UiApi & UiExtras {
 
   const rotate = el('div', 'ag-rotate', '<div class="ag-rotate-phone">📱</div><div class="ag-rotate-txt">¡Girá el teléfono! 🔄</div>');
   rotate.setAttribute('role', 'alert');
+  // salida para teléfonos con la rotación bloqueada: layout vertical mínimo (se recuerda)
+  const stayBtn = el('button', 'ag-rotate-stay', '▶ <small>Jugar así igual</small>');
+  stayBtn.setAttribute('type', 'button');
+  rotate.append(stayBtn);
+  const VKEY = 'ag-vertical';
+  let verticalOk = (() => { try { return localStorage.getItem(VKEY) === '1'; } catch { return false; } })();
+  stayBtn.addEventListener('click', () => {
+    verticalOk = true;
+    try { localStorage.setItem(VKEY, '1'); } catch { /* */ }
+    relayout();
+  });
 
-  hud.append(joy, lookHint, minimap.root, gauges.root, compass.root, place.root, missions.root, help, actions, banner, missions.sheet);
+  // Tutorial sin texto: una mano que muestra qué hacer y se va cuando lo hace
+  const tuto = el('div', 'ag-tuto', '<span class="ag-tuto-hand">👆</span>');
+  let tutoStep: '' | 'move' | 'eagle' = '';
+  let moved = 0;
+  let tutoAcc = 0;
+  const voice = new Voice();
+
+  hud.append(joy, lookHint, minimap.root, gauges.root, compass.root, place.root, missions.root, help, actions, tuto, banner, missions.sheet);
   root.append(layer, hud, confetti.root, start.root, rotate);
 
   const controls = new Controls(layer, joy, knob);
@@ -59,7 +79,8 @@ export function createUi(): UiApi & UiExtras {
     const portrait = h > w;
     root.classList.toggle('ag-phone', phone);
     root.classList.toggle('ag-portrait', portrait);
-    const blocked = controls.touchMode && phone && portrait;
+    root.classList.toggle('ag-short', !portrait && h < 330);
+    const blocked = controls.touchMode && phone && portrait && !verticalOk;
     root.classList.toggle('ag-blocked', blocked);
     controls.enabled = playing && !blocked;
   };
@@ -83,22 +104,56 @@ export function createUi(): UiApi & UiExtras {
     mainBtn.classList.add('ag-pop');
     sparkles(actions, mainBtn);
     if (ctx.player.mode === 'walk') sfx.toEagle(); else sfx.toGirl();
+    // si toca el águila durante el tutorial, ya aprendió: se termina todo
+    if (tutoStep) { tutoStep = ''; tuto.className = 'ag-tuto'; missions.markAnnounced(); }
   };
   controls.onFirstLook = () => { lookHint.style.opacity = '0'; };
 
   // Cartel de logro
   let bannerT = 0;
   missions.onComplete = (text, all) => {
-    banner.innerHTML = all ? '🏆 ¡Completaste todas las misiones!<small>¡Sos una genia!</small>' : `⭐ ¡Lo lograste! ⭐<small>${text}</small>`;
+    banner.innerHTML = all ? '<span class="ag-banner-big">🏆🎉🏆</span><small>¡Todas las misiones!</small>' : `<span class="ag-banner-big">⭐🎉⭐</span><small>${text}</small>`;
     banner.classList.add('ag-show');
-    bannerT = all ? 5 : 3;
-    confetti.burst(all ? 320 : 160);
+    bannerT = all ? 5 : 3.5;
+    confetti.burst(all ? 400 : 240);
+    setTimeout(() => confetti.burst(all ? 300 : 120), 600);
     sfx.win();
   };
+  missions.onSay = (text, important, force) => voice.say(text, { prio: important ? 2 : 1, force });
+  place.onPlace = (l, owner) => voice.say(owner ? `¡Mirá! La casa de ${owner}` : `¡Mirá! ${l.name}`, { prio: 0, repeatAfter: 90 });
+
+  // botón 🔊/🔇 (para el adulto)
+  const syncSound = () => {
+    missions.soundBtn.textContent = voice.enabled ? '🔊' : '🔇';
+    missions.soundBtn.setAttribute('aria-label', voice.enabled ? 'Silenciar la voz' : 'Activar la voz');
+    missions.soundBtn.style.display = voice.available ? '' : 'none';
+  };
+  syncSound();
+  missions.soundBtn.addEventListener('click', () => { voice.setEnabled(!voice.enabled); if (voice.enabled) voice.unlock('¡Hola!'); syncSound(); });
+
+  function placeHand() {
+    const target = tutoStep === 'move' ? joy : mainBtn;
+    const r = target.getBoundingClientRect(), rr = root.getBoundingClientRect();
+    tuto.style.left = `${r.left - rr.left + r.width / 2}px`;
+    tuto.style.top = `${r.top - rr.top + r.height / 2}px`;
+  }
+  function startTuto(step: 'move' | 'eagle') {
+    tutoStep = step;
+    tuto.className = `ag-tuto ag-show ag-tuto-${step}`;
+    placeHand();
+    if (step === 'move') voice.say('¡Poné el dedito acá y movelo para caminar!', { prio: 2 });
+    else missions.announce();
+  }
+  function endTuto() {
+    if (tutoStep === 'move') { startTuto('eagle'); return; }
+    tutoStep = '';
+    tuto.className = 'ag-tuto';
+  }
 
   start.onPlay = () => {
     unlockAudio();
     sfx.tap();
+    voice.unlock('¡Hola, Almendrita!');
     if (controls.touchMode) goFullscreen();
     start.show(false);
     root.classList.remove('ag-menu');
@@ -106,6 +161,8 @@ export function createUi(): UiApi & UiExtras {
     relayout();
     if (controls.enabled) controls.requestPointerLock();
     setTimeout(() => { help.style.opacity = '0'; }, 14000);
+    if (ctx?.player.mode === 'walk') startTuto(controls.touchMode ? 'move' : 'eagle');
+    else missions.announce();
   };
 
   // Montar ya (antes de init) para mostrar la pantalla de carga mientras el mundo inicializa.
@@ -119,7 +176,7 @@ export function createUi(): UiApi & UiExtras {
     mainBtn.classList.toggle('ag-busy', mode === 'transforming');
     const key = '<span class="ag-key">E</span>';
     if (mode === 'walk') mainBtn.innerHTML = `${key}<span class="ag-ico">🦅</span><span class="ag-lbl">¡Águila!</span>`;
-    else if (mode === 'fly') mainBtn.innerHTML = `${key}<span class="ag-ico">👧</span><span class="ag-lbl">Volver</span>`;
+    else if (mode === 'fly') mainBtn.innerHTML = `${key}<span class="ag-ico ag-ico-face"><img src="${faceUrl('nena')}" alt="" onerror="this.replaceWith('👧')"></span><span class="ag-lbl">Volver</span>`;
     else mainBtn.innerHTML = '<span class="ag-ico">✨</span><span class="ag-lbl">¡Magia!</span>';
     mainBtn.setAttribute('aria-label', mode === 'transforming' ? 'Transformándose' : mode === 'walk' ? 'Transformarse en águila' : 'Volver a ser nena');
     jumpBtn.innerHTML = stable === 'walk' ? '<span class="ag-ico">⬆️</span><span class="ag-lbl">Saltar</span>' : '<span class="ag-ico">🪶</span><span class="ag-lbl">Aletear</span>';
@@ -143,7 +200,18 @@ export function createUi(): UiApi & UiExtras {
       if (!ctx) return;
       controls.write(ctx.input);
       const p = ctx.player;
-      if (p.mode !== lastMode) { lastMode = p.mode; setMainBtn(p.mode); }
+      if (p.mode !== lastMode) {
+        if (p.mode === 'fly' && lastMode) voice.say('¡A volar!', { prio: 0, repeatAfter: 40 });
+        lastMode = p.mode; setMainBtn(p.mode);
+        if (p.mode === 'fly' && tutoStep === 'eagle') endTuto();
+      }
+      if (tutoStep) {
+        if (tutoStep === 'move') {
+          if (Math.hypot(ctx.input.move.x, ctx.input.move.y) > 0.4) moved += dt;
+          if (moved > 0.6) endTuto();
+        }
+        if ((tutoAcc += dt) > 0.5) { tutoAcc = 0; placeHand(); }
+      }
       if (bannerT > 0 && (bannerT -= dt) <= 0) banner.classList.remove('ag-show');
       confetti.update(dt);
       if (!controls.enabled) return;

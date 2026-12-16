@@ -15,6 +15,12 @@ const landmarks: Landmark[] = [
   L('estacion', 'Estación San Isidro', -34.4718, -58.5098),
   L('rio', 'Costa del Río de la Plata', -34.4630, -58.5050),
 ];
+// Casas (ids de HOMES en core/config). Coordenadas aproximadas, sólo para probar.
+if (!params.has('nohomes')) landmarks.push(
+  L('casa-barbara', 'Casa de Barbara', -34.4740, -58.5190),
+  L('casa-tom', 'Casa de Tom', -34.4880, -58.5050),
+  L('casa-giuli', 'Casa de Giuli', -34.4950, -58.5130),
+);
 
 // Calles falsas: cuadrícula girada como la de San Isidro + algunas avenidas.
 const roads: RoadPath[] = [];
@@ -86,8 +92,8 @@ async function main() {
   const uiRoot = document.getElementById('ui')!;
   const ctx = { input, world, player, uiRoot, quality: 'high' } as unknown as GameContext;
   if (params.has('npcs')) {
-    (ctx as GameContext & { npcPositions: () => unknown[] }).npcPositions = () => [
-      { id: 'tom', x: 40, z: -60 }, { id: 'barbara', x: -120, z: 200 },
+    ctx.npcPositions = () => [
+      { id: 'tom', x: 40, z: -60 }, { id: 'giuli', x: -120, z: 200 }, { id: 'barbara', x: 300, z: 90 },
     ];
   }
   const ui = createUi();
