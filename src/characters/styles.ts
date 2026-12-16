@@ -34,7 +34,7 @@ export interface Look {
 
 // Elegidos mirando las caras reales de public/faces (pelo, barba, piel).
 const FAMILY: Record<string, Partial<Look>> = {
-  nena: { hair: '#5b3b26', hairStyle: 'bob', sleeves: 'short', legs: 'long', shoes: '#f8f9fa', skin: '#f3d2bd', build: 'kid', headScale: 1 },
+  nena: { hair: '#5b3b26', hairStyle: 'bob', sleeves: 'short', legs: 'long', shoes: '#f8f9fa', skin: '#f3d2bd', build: 'kid' },
   tom: { hair: '#1f1713', hairStyle: 'short', beard: false, sleeves: 'short', legs: 'long', shoes: '#212529', skin: '#d9a98a', build: 'man' },
   barbara: { hair: '#3a2417', hairStyle: 'long', sleeves: 'long', legs: 'long', shoes: '#7c2d12', skin: '#e8b99c', build: 'woman' },
   giuli: { hair: '#4a3426', hairStyle: 'bun', sleeves: 'short', legs: 'long', shoes: '#343a40', skin: '#d8a88a', build: 'woman' },
@@ -47,7 +47,7 @@ export function lookFor(def: CharacterDef): Look {
     id: def.id, name: def.name, heightM: def.heightM, shirt: def.shirt, pants: def.pants,
     shoes: '#343a40', skin: '#eab995', hair: '#4a3020', hairStyle: 'short', sleeves: 'short', legs: 'long',
     build: kid ? 'kid' : 'man', beard: false, label: def.label ?? def.name,
-    headScale: 1, photo: true, showLabel: def.role === 'npc',
+    headScale: kid ? 1.04 : 1.12, photo: true, showLabel: def.role === 'npc',
     ...f,
   };
 }
@@ -116,3 +116,25 @@ export const DEFAULT_LINES: Lines = {
   running: [{ e: '😮', t: '¡Uy, qué rápida!' }],
   eagle: [{ e: '🦅', t: '¡Mirá, un águila!' }, { e: '😮', t: '¡Wow!' }],
 };
+
+// ---------------------------------------------------------------- frases dichas en voz alta (ctx.say)
+// Ella no lee: cuando un familiar la saluda, la frase se dice en voz alta. Cortas, cariñosas, con su nombre,
+// y quien habla se presenta (la voz es la misma para todos).
+export interface Spoken { greet: string[]; eagle: string[] }
+export const SPOKEN: Record<string, Spoken> = {
+  tom: {
+    greet: ['¡Hola, Almen! ¡Soy papá!', '¡Te quiero, Almendrita! Un beso de papá.', '¡Hola, hija! ¡Un abrazo de papá!'],
+    eagle: ['¡Almen, qué alto volás! Te ve papá.', '¡Hola, águila Almendrita! Soy papá.'],
+  },
+  giuli: {
+    greet: ['¡Hola, Almen! ¡Soy mamá!', '¡Te quiero, Almendrita! Un beso de mamá.', '¡Hola, mi amor! ¡Un abrazo de mamá!'],
+    eagle: ['¡Almen, qué alto volás! Te ve mamá.', '¡Hola, águila Almendrita! Soy mamá.'],
+  },
+  barbara: {
+    greet: ['¡Hola, Almen! ¡Soy Barbara!', '¡Te quiero, Almendrita!', '¡Qué linda estás, Almen! Soy Barbara.'],
+    eagle: ['¡Hola, águila Almendrita! Soy Barbara.', '¡Volá alto, Almen!'],
+  },
+};
+export function spokenFor(id: string, label: string): Spoken {
+  return SPOKEN[id] ?? { greet: [`¡Hola, Almen! ¡Soy ${label}!`, '¡Te quiero, Almendrita!'], eagle: ['¡Hola, águila Almendrita!'] };
+}

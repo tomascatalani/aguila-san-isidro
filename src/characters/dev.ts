@@ -49,7 +49,7 @@ function fakeWorld(scene: THREE.Scene): WorldApi {
     groundHeight: () => 0,
     surfaceHeight: (x, z) => (isBlocked(x, z) ? 10 : 0),
     isBlocked, roads,
-    landmarks: q.get('homes') ? [{ id: 'casa-tom', name: 'Casa de Tom', x: 200, z: -50 }, { id: 'casa-giuli', name: 'Casa de Giuli', x: -50, z: 200 }, { id: 'casa-barbara', name: 'Casa de Barbara', x: 0, z: -300 }] : [],
+    landmarks: q.get('homes') ? [{ id: 'casa-tom', name: 'Casa de Tom', x: 200, z: -50 }, { id: 'casa-giuli', name: 'Casa de Giuli', x: -50, z: 200 }, { id: 'casa-barbara', name: 'Casa de Barbara', x: 0, z: -150 }] : [],
   };
 }
 

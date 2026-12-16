@@ -25,7 +25,8 @@ El id de la carpeta tiene que coincidir con `CHARACTERS` de `src/core/config.ts`
 2. En cada foto toma la cara más grande y le da puntaje: frontalidad (giro de la cabeza), tamaño, nitidez y bordes.
    Elige la mejor foto de la carpeta (imprime el puntaje de cada una).
 3. Alinea por los ojos (ojos horizontales en y=190, x=181 y 331).
-4. Corrige color (balance de blancos suave, niveles) y aplica un filtro caricatura suave (alisado + posterizado leve).
+4. Corrige color y luz: balance de blancos suave, aclara sombras (CLAHE + curva en la luminancia) e iguala la
+   luminancia media de todas las caras (`TARGET_L`), sin tocar casi el color. Después, filtro caricatura suave.
 5. Recorte tipo "figurita": contorno real de la cara de las cejas al mentón, cortado justo en el borde del mentón (puntos 152/148/377;
    sin pelo, cuello ni fondo). Los objetos de color no-piel bajo la boca (bombilla, sorbete) se repintan con piel.
    El juego le agrega un borde claro y la pega en el frente de la cabeza. Si la foto es B/N o de color raro, el juego

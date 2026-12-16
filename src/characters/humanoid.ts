@@ -36,7 +36,7 @@ function dims(look: Look): Dims {
   const kid = look.build === 'kid', woman = look.build === 'woman';
   // cabeza (alto sin pelo): caricatura, más grande en la nena (≈3.3 cabezas) que en adultos (≈5)
   const hs = (kid ? 0.29 : 0.195) * H * look.headScale;
-  const ry = hs / 2, rx = ry * (kid ? 0.9 : 0.84), rz = ry * 0.92;
+  const ry = hs / 2, rx = ry * (kid ? 0.9 : look.photo ? 0.88 : 0.84), rz = ry * 0.92;
   const leg = (kid ? 0.33 : woman ? 0.46 : 0.45) * H; // cadera a piso
   const neck = (kid ? 0.015 : 0.03) * H;
   const torso = H - leg - neck - hs * 0.96;
@@ -135,7 +135,7 @@ function hairParts(style: HairStyle, beard: boolean): HairPart[] {
   const out: HairPart[] = [];
   const I = M();
   // casquete: esfera cortada por un plano inclinado (borde limpio): alto en la frente, bajo en la nuca
-  const cap = (r: number, tiltDeg = 36, lenDeg = 89) => {
+  const cap = (r: number, tiltDeg = 47, lenDeg = 89) => {
     const g = new THREE.SphereGeometry(r, 32, 16, 0, Math.PI * 2, 0, THREE.MathUtils.degToRad(lenDeg));
     g.rotateX(THREE.MathUtils.degToRad(tiltDeg));
     return g;
@@ -161,13 +161,13 @@ function hairParts(style: HairStyle, beard: boolean): HairPart[] {
       break;
     }
     case 'long':
-      out.push({ g: cap(1.08, 36, 90), m: I });
-      out.push({ g: seg(1.1, -0.08, Math.PI + 0.16, Math.PI * 0.3, Math.PI * 0.5), m: I }); // laterales y nuca
+      out.push({ g: cap(1.08, 47, 92), m: I });
+      out.push({ g: seg(1.1, 0.12, Math.PI - 0.24, Math.PI * 0.3, Math.PI * 0.5), m: I }); // laterales y nuca
       out.push({ g: sph(), m: ellipsoidM(new THREE.Vector3(0, -0.95, 0.5), 0.98, 1.05, 0.5) }); // melena atrás
       break;
     case 'bob':
-      out.push({ g: cap(1.09, 36, 90), m: I });
-      out.push({ g: seg(1.12, -0.1, Math.PI + 0.2, Math.PI * 0.28, Math.PI * 0.46), m: I });
+      out.push({ g: cap(1.09, 47, 92), m: I });
+      out.push({ g: seg(1.12, 0.12, Math.PI - 0.24, Math.PI * 0.28, Math.PI * 0.46), m: I });
       break;
     case 'ponytail':
       out.push({ g: cap(1.07), m: I });
@@ -378,7 +378,7 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
 
   // --- cara "figurita": disco apenas curvo pegado al frente de la cabeza (hijo del hueso head)
   {
-    const k = ((look.build === 'kid' ? 1.42 : 1.3) * D.ry) / (FACE.chinY - FACE.browY); // metros por píxel de textura
+    const k = ((look.build === 'kid' ? 1.68 : 1.58) * D.ry) / (FACE.chinY - FACE.browY); // metros por píxel de textura
     const size = FACE.size * k;
     const chinY = C.y - 0.93 * D.ry;
     const centerY = chinY + (FACE.chinY - FACE.size / 2) * k;

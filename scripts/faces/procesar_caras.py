@@ -234,17 +234,38 @@ def paint_over_objects_below_mouth(face: np.ndarray, mask: np.ndarray, f: dict, 
     return cv2.inpaint(face, bad * 255, 9, cv2.INPAINT_TELEA)
 
 
+TARGET_L = 172  # luminancia media de la cara (Lab de OpenCV, 0-255): todas las caras quedan parejas
+
+
 def color_correct(face: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Balance de blancos suave + iluminación pareja: aclara sombras (CLAHE + curva en L) e iguala la luminancia
+    media a TARGET_L. Solo toca la luz (canal L); el color (a, b) casi no cambia, para no lavarlo."""
     m = mask > 0.9
     f = face.astype(np.float32)
     means = np.array([f[..., c][m].mean() for c in range(3)])
     gain = means.mean() / np.maximum(means, 1)
-    gain = 1 + (gain - 1) * 0.4
-    f = f * gain
-    lo, hi = np.percentile(f[m], 1), np.percentile(f[m], 99.5)
-    if hi - lo > 40:
-        f = (f - lo) * (245.0 / (hi - lo)) + 5
-    return np.clip(f, 0, 255).astype(np.uint8)
+    f = np.clip(f * (1 + (gain - 1) * 0.4), 0, 255).astype(np.uint8)
+    lab = cv2.cvtColor(f, cv2.COLOR_BGR2LAB)
+    L = lab[..., 0]
+    # sombras locales (un lado de la cara más oscuro, ojeras): CLAHE suave
+    L2 = cv2.createCLAHE(clipLimit=1.6, tileGridSize=(4, 4)).apply(L).astype(np.float32)
+    Lf = L.astype(np.float32) * 0.4 + L2 * 0.6
+    # levantar sombras con una curva que no quema las luces
+    lo = np.percentile(Lf[m], 2)
+    x = np.clip((Lf - lo) / max(1.0, 255 - lo), 0, 1)
+    Lf = lo * 0.6 + (255 - lo * 0.6) * (1 - (1 - x) ** 1.6)
+    # igualar la media
+    mean = Lf[m].mean()
+    Lf = 255 - (255 - Lf) * (255 - TARGET_L) / max(1.0, 255 - mean) if mean < TARGET_L else Lf * TARGET_L / mean
+    lab[..., 0] = np.clip(Lf, 0, 255).astype(np.uint8)
+    # un poco menos de rojo en las caras muy rojizas (sombra cálida), sin desaturar
+    A = lab[..., 1].astype(np.float32)
+    a_mean = A[m].mean()
+    if a_mean > 150:
+        lab[..., 1] = np.clip(A - (a_mean - 150) * 0.6, 0, 255).astype(np.uint8)
+    out = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+    print(f"  · luz: media L {mean:.0f} -> {TARGET_L}, a {a_mean:.0f}")
+    return out
 
 
 def cartoon(face: np.ndarray) -> np.ndarray:
