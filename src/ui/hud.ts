@@ -275,6 +275,8 @@ export class Gauges {
 // ----------------------------------------------------------------------------- Lugar más cercano
 export class PlaceToast {
   root = el('div', 'ag-place');
+  /** segundos visible (en celular, menos: la voz ya dice el lugar) */
+  duration = 5;
   /** para la voz: lugar nuevo cercano (y de quién es la casa, si es una casa) */
   onPlace: (l: Landmark, owner?: string) => void = () => {};
   private current = '';
@@ -308,7 +310,7 @@ export class PlaceToast {
       pill.append(txt);
       this.root.append(pill);
       this.root.classList.add('ag-show');
-      this.timer = 5;
+      this.timer = this.duration;
       this.onPlace(best, owner?.label ?? owner?.name);
     }
     // se vuelve a mostrar sólo si se alejó y volvió

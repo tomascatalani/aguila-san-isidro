@@ -36,6 +36,7 @@ export const CSS = /* css */ `
 .ag-place{position:absolute;display:flex;justify-content:center;opacity:0;transition:opacity .8s,transform .8s,bottom .6s;transform:translateY(8px);
   left:calc(var(--sal) + var(--mm) + 30px);right:calc(var(--sar) + var(--aw) + 40px);bottom:calc(var(--sab) + 14px + var(--hh, 0px));pointer-events:none}
 .ag-place.ag-show{opacity:1;transform:none}
+.ag-celebrating .ag-place.ag-show{opacity:0}
 /* chico, abajo y en una sola línea por renglón: nunca más angosto que ~220 px ni corta palabras (la voz ya dice el lugar) */
 .ag-place-pill{display:flex;align-items:center;gap:8px;padding:5px 16px 5px 8px;border-radius:22px;background:rgba(27,42,74,.86);color:#fff;
   min-width:min(220px,100%);max-width:100%;line-height:1.15;box-sizing:border-box;white-space:nowrap}
@@ -45,9 +46,15 @@ export const CSS = /* css */ `
 .ag-face-place{width:48px;height:48px;flex:0 0 48px;border-width:3px}
 .ag-touch .ag-place{top:auto;bottom:calc(var(--sab) + 12px);left:calc(var(--sal) + 225px);right:calc(var(--sar) + var(--aw) + 26px);transform:translateY(8px)}
 .ag-touch.ag-phone .ag-place{left:calc(var(--sal) + 175px)}
-.ag-touch.ag-phone .ag-place b{font-size:15px}
+.ag-touch.ag-phone .ag-place b{font-size:14px}
+/* celular: chico, una línea, sólo el nombre (la voz dice el resto) */
+/* celular apaisado: arriba, debajo de la brújula, fuera del centro (ahí vuela el águila) */
+.ag-touch.ag-phone:not(.ag-portrait) .ag-place{top:calc(var(--sat) + 54px);bottom:auto;left:calc(var(--sal) + var(--mm) + 24px);right:calc(var(--sar) + min(168px,26vw) + 24px);transform:translateY(-6px)}
+.ag-phone .ag-place small{display:none}
+.ag-phone .ag-place-pill{min-width:0;padding:3px 12px 3px 4px;gap:4px}
+.ag-phone .ag-face-place{width:28px;height:28px;flex-basis:28px;border-width:2px}
 .ag-touch.ag-phone .ag-place small{font-size:11px}
-.ag-touch.ag-phone .ag-face-place{width:36px;height:36px;flex-basis:36px}
+.ag-touch.ag-phone .ag-face-place{width:28px;height:28px;flex-basis:28px}
 /* vertical: arriba de la fila de botones, todo el ancho (nunca queda angosto) */
 .ag-touch.ag-portrait .ag-place{left:calc(var(--sal) + 12px);right:calc(var(--sar) + 12px);bottom:calc(var(--sab) + max(var(--ah), 200px) + 24px)}
 
@@ -137,14 +144,30 @@ export const CSS = /* css */ `
 .ag-rotate-txt{font-size:32px;font-weight:900;-webkit-text-stroke:1.5px #1b2a4a;paint-order:stroke fill;text-shadow:0 4px 0 #1b2a4a}
 
 /* ---------- Banner de logro ---------- */
-.ag-banner{position:absolute;left:50%;top:38%;transform:translate(-50%,-50%) scale(.4);opacity:0;
-  padding:16px 30px;border-radius:26px;background:linear-gradient(#fff6bf,#ffd43b);border:5px solid #fff;
-  box-shadow:0 8px 30px rgba(0,0,0,.35);font-weight:900;font-size:clamp(22px,4vw,38px);text-align:center;color:#7a3b00;transition:all .45s cubic-bezier(.2,1.6,.4,1)}
-.ag-banner.ag-show{opacity:1;transform:translate(-50%,-50%) scale(1)}
-.ag-banner small{display:block;font-size:.45em;color:#1b2a4a;margin-top:4px}
-.ag-banner-big{display:block;font-size:2.2em;line-height:1.1}
-.ag-banner-small{font-size:.8em}
-.ag-banner-face{width:1.6em;height:1.6em}
+.ag-banner{position:absolute;left:50%;top:calc(var(--sat) + 6px);z-index:8;transform:translate(-50%,-130%);opacity:0;pointer-events:none;
+  display:flex;align-items:center;gap:8px;height:68px;box-sizing:border-box;padding:4px 20px;border-radius:34px;white-space:nowrap;
+  max-width:calc(100% - 2 * (max(var(--mm), 200px) + 20px));overflow:hidden;
+  background:linear-gradient(#fff6bf,#ffd43b);border:4px solid #fff;box-shadow:0 6px 18px rgba(0,0,0,.3);font-weight:900;color:#7a3b00;
+  transition:transform .45s cubic-bezier(.2,1.5,.4,1),opacity .3s}
+.ag-banner.ag-show{opacity:1;transform:translate(-50%,0)}
+.ag-banner .ag-bstar{font-size:30px;line-height:1;flex:none}
+.ag-banner .ag-bico{font-size:40px;line-height:1;flex:none;position:relative}
+.ag-banner .ag-bico .ag-face{width:50px;height:50px;border-width:3px}
+.ag-banner .ag-bico .ag-badge{font-size:18px}
+.ag-banner small{font-size:18px;color:#1b2a4a;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ag-phone .ag-banner{height:54px;padding:3px 14px;gap:6px;max-width:calc(100% - 2 * (max(var(--mm), 175px) + 12px))}
+.ag-phone .ag-banner .ag-bstar{font-size:22px}
+.ag-phone .ag-banner .ag-bico{font-size:32px}
+.ag-phone .ag-banner .ag-bico .ag-face{width:40px;height:40px}
+.ag-phone .ag-banner small{font-size:14px}
+.ag-pin{position:absolute;left:0;top:0;pointer-events:none;opacity:0;transition:opacity .4s;z-index:4;--s:80px}
+.ag-pin.ag-show{opacity:1}
+.ag-pin-drop{position:absolute;left:calc(var(--s) / -2);bottom:calc(var(--s) * .207);width:var(--s);height:var(--s);box-sizing:border-box;border-radius:50% 50% 50% 0;transform:rotate(-45deg);
+  transform-origin:50% 50%;background:#ff922b;border:4px solid #fff;box-shadow:0 4px 12px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;animation:ag-bob 1.4s ease-in-out infinite}
+.ag-pin-face{width:72%;height:72%;transform:rotate(45deg);border-width:3px;border-color:#fff}
+.ag-pin-house{position:absolute;right:-12%;top:-12%;width:42%;height:42%;transform:rotate(45deg);background:#fff;border-radius:50%;display:flex;align-items:center;justify-content:center;box-shadow:0 1px 4px rgba(0,0,0,.3)}
+.ag-pin-house svg{width:80%;height:80%}
+@keyframes ag-bob{0%,100%{margin-bottom:0}50%{margin-bottom:8px}}
 .ag-confetti{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 
 /* ---------- Botones de acción ---------- */
@@ -255,7 +278,6 @@ export const CSS = /* css */ `
 .ag-phone .ag-btn-jump{right:130px}
 .ag-phone .ag-btn-sprint{right:24px;bottom:132px}
 .ag-phone .ag-joy{transform:scale(.82)}
-.ag-phone .ag-banner{top:45%}
 .ag-phone .ag-look-hint{font-size:16px}
 .ag-desktop.ag-phone .ag-btn-main{width:100px;height:100px;font-size:16px}
 /* Pantallas muy bajas (apaisado < 330 px de alto): todo más compacto */

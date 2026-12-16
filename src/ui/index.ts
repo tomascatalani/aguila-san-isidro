@@ -9,6 +9,7 @@ import { Confetti, sfx, unlockAudio } from './fx';
 import { Voice } from './voice';
 import { faceEl, faceUrl } from './faces';
 import { longPress } from './longpress';
+import { TargetPin } from './pin';
 
 export interface UiExtras {
   /** Opcional: main puede informar el progreso de carga ("Cargando edificios…", 0..1). */
@@ -65,7 +66,8 @@ export function createUi(): UiApi & UiExtras {
   let tutoAcc = 0;
   const voice = new Voice();
 
-  hud.append(joy, lookHint, minimap.root, gauges.root, compass.root, place.root, missions.root, help, actions, tuto, banner, missions.sheet);
+  const pin = new TargetPin();
+  hud.append(pin.root, joy, lookHint, minimap.root, gauges.root, compass.root, place.root, missions.root, help, actions, tuto, banner, missions.sheet);
   root.append(layer, hud, confetti.root, start.root, rotate);
 
   const controls = new Controls(layer, joy, knob);
@@ -76,6 +78,7 @@ export function createUi(): UiApi & UiExtras {
     const phone = Math.min(w, h) < 520;
     const portrait = h > w;
     root.classList.toggle('ag-phone', phone);
+    place.duration = phone ? 3 : 5;
     root.classList.toggle('ag-portrait', portrait);
     root.classList.toggle('ag-short', !portrait && h < 330);
     const blocked = controls.touchMode && phone && portrait && !verticalOk;
@@ -122,24 +125,32 @@ export function createUi(): UiApi & UiExtras {
 
   // Cartel de logro
   let bannerT = 0;
-  missions.onComplete = (text, all) => {
-    banner.classList.remove('ag-banner-small');
-    banner.innerHTML = all ? '<span class="ag-banner-big">🏆🎉🏆</span><small>¡Todas las misiones!</small>' : `<span class="ag-banner-big">⭐🎉⭐</span><small>${text}</small>`;
+  // Festejo: banda chica ARRIBA (ícono/cara + estrellas) y confeti por los costados.
+  // El centro de la pantalla queda libre: ahí está lo que se logró (el familiar, el águila).
+  const showBanner = (visual: HTMLElement, text: string, secs: number, small: boolean) => {
+    banner.innerHTML = '';
+    visual.className = 'ag-bico';
+    banner.append(el('span', 'ag-bstar', '⭐'), visual, Object.assign(el('small'), { textContent: text }), el('span', 'ag-bstar', '⭐'));
+    banner.classList.toggle('ag-banner-small', small);
     banner.classList.add('ag-show');
-    bannerT = all ? 5 : 3.5;
-    confetti.burst(all ? 400 : 240);
-    setTimeout(() => confetti.burst(all ? 300 : 120), 600);
+    root.classList.add('ag-celebrating');
+    bannerT = secs;
+  };
+  missions.onComplete = (text, all, m) => {
+    showBanner(all ? el('span', '', '🏆') : missions.visual(m, ''), all ? '¡Todas las misiones!' : text, all ? 4.5 : 3, false);
+    confetti.burst(all ? 320 : 180);
+    setTimeout(() => confetti.burst(all ? 220 : 90), 700);
     sfx.win();
   };
   // festejo chico: encontró a alguien que no era la misión visible
   missions.onFound = (text, face) => {
-    banner.innerHTML = '';
-    const big = el('span', 'ag-banner-big');
-    big.append(faceEl(face, '🙂', 'ag-face ag-banner-face'));
-    banner.append(big, Object.assign(el('small'), { textContent: text }));
-    banner.classList.add('ag-show', 'ag-banner-small');
-    bannerT = 2.5;
-    confetti.burst(90);
+    showBanner(missions.visual({ icon: '🔎', face }, ''), text, 2.5, true);
+    confetti.burst(80);
+  };
+  // volando encima de la persona buscada: que baje (voz una vez + el botón Volver late)
+  missions.onLandHint = (who) => {
+    voice.say(`¡Ahí está ${who}! ¡Tocá para bajar!`, { prio: 2, force: true });
+    mainBtn.classList.remove('ag-hint'); void mainBtn.offsetWidth; mainBtn.classList.add('ag-hint');
   };
   missions.onSay = (text, important, force) => voice.say(text, { prio: important ? 2 : 1, force });
   place.onPlace = (l, owner) => voice.say(owner ? `¡Mirá! La casa de ${owner}` : `¡Mirá! ${l.name}`, { prio: 0, repeatAfter: 90 });
@@ -243,13 +254,14 @@ export function createUi(): UiApi & UiExtras {
         }
         if ((tutoAcc += dt) > 0.5) { tutoAcc = 0; placeHand(); }
       }
-      if (bannerT > 0 && (bannerT -= dt) <= 0) banner.classList.remove('ag-show');
+      if (bannerT > 0 && (bannerT -= dt) <= 0) { banner.classList.remove('ag-show'); root.classList.remove('ag-celebrating'); }
       confetti.update(dt);
       if (!controls.enabled) return;
       if (lookHintT > 0 && ((lookHintT -= dt) <= 0 || p.mode !== 'walk')) hideLookHint();
       const lms = ctx.world.landmarks ?? [];
       missions.update(dt, ctx);
       const target = missions.currentTarget();
+      pin.update(ctx, missions.current);
       compass.update(p.heading, p.position.x, p.position.z, target);
       minimap.update(dt, ctx, lms, target);
       gauges.update(dt, ctx);
