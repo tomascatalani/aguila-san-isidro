@@ -10,6 +10,7 @@ import { Voice } from './voice';
 import { faceEl, faceUrl } from './faces';
 import { longPress } from './longpress';
 import { TargetPin } from './pin';
+import { Stars } from './stars';
 
 export interface UiExtras {
   /** Opcional: main puede informar el progreso de carga ("Cargando edificios…", 0..1). */
@@ -152,6 +153,23 @@ export function createUi(): UiApi & UiExtras {
     voice.say(`¡Ahí está ${who}! ¡Tocá para bajar!`, { prio: 2, force: true });
     mainBtn.classList.remove('ag-hint'); void mainBtn.offsetWidth; mainBtn.classList.add('ag-hint');
   };
+  // Estrellas para juntar
+  const stars = new Stars();
+  const NUM = ['', 'Diez', 'Veinte', 'Treinta', 'Cuarenta', 'Cincuenta', 'Sesenta', 'Setenta', 'Ochenta', 'Noventa', 'Cien'];
+  let lastTens = 0;
+  const starCount = (n: number) => {
+    missions.setStars(n);
+    const tens = Math.floor(n / 10);
+    if (tens > lastTens) {
+      lastTens = tens;
+      const word = NUM[tens] ?? String(tens * 10);
+      showBanner(el('span', '', '🌟'), `¡${tens * 10} estrellas!`, 2.5, true);
+      confetti.burst(70);
+      voice.say(`¡${word} estrellas, Almen!`, { prio: 1, force: true });
+    }
+  };
+  stars.onCollect = (n, streak) => { sfx.chime(streak); starCount(n); };
+  stars.onGiant = () => { sfx.bigStar(); missions.giantCollected(); starCount(stars.count); };
   missions.onSay = (text, important, force) => voice.say(text, { prio: important ? 2 : 1, force });
   place.onPlace = (l, owner) => voice.say(owner ? `¡Mirá! La casa de ${owner}` : `¡Mirá! ${l.name}`, { prio: 0, repeatAfter: 90 });
 
@@ -231,8 +249,9 @@ export function createUi(): UiApi & UiExtras {
       ctx = c;
       if (root.parentElement !== c.uiRoot) c.uiRoot.append(root);
       missions.setup(c);
+      if (c.scene && c.camera) stars.init(c);
       // pruebas automáticas (?uidebug): acceso al contexto desde la consola
-      if (new URLSearchParams(location.search).has('uidebug')) (window as unknown as { __agctx: GameContext }).__agctx = c;
+      if (new URLSearchParams(location.search).has('uidebug')) Object.assign(window, { __agctx: c, __agstars: stars, __agmissions: missions });
       // voz para el resto del juego: prioridad normal, no corta la frase de la misión y no repite de más
       c.say = (text: string) => voice.say(text, { prio: 1, repeatAfter: 8 });
       start.setReady();
@@ -245,6 +264,7 @@ export function createUi(): UiApi & UiExtras {
       if (p.mode !== lastMode) {
         if (p.mode === 'fly' && lastMode) voice.say('¡A volar!', { prio: 0, repeatAfter: 40 });
         lastMode = p.mode; setMainBtn(p.mode);
+        root.classList.toggle('ag-flying', p.mode !== 'walk');
         if (p.mode === 'fly' && tutoStep === 'eagle') endTuto();
       }
       if (tutoStep) {
@@ -262,6 +282,7 @@ export function createUi(): UiApi & UiExtras {
       missions.update(dt, ctx);
       const target = missions.currentTarget();
       pin.update(ctx, missions.current);
+      stars.update(dt, missions.starGoal());
       compass.update(p.heading, p.position.x, p.position.z, target);
       minimap.update(dt, ctx, lms, target);
       gauges.update(dt, ctx);

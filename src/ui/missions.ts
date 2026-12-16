@@ -5,6 +5,7 @@ import { CHARACTERS } from '../core/config';
 import { HEADING_SIGN, bearing, el, type Target } from './hud';
 import { faceEl } from './faces';
 import { longPress } from './longpress';
+import type { StarGoal } from './stars';
 
 interface Mission {
   /** texto chico, para el adulto */
@@ -27,7 +28,13 @@ interface Mission {
   check(c: GameContext, doneCount: number): boolean;
   /** progreso 0..1 cuando no hay lugar (p.ej. altura) */
   progress?(c: GameContext): number;
+  /** cómo es el camino de estrellas: en el aire, a pie o escalera hacia arriba */
+  kind?: 'fly' | 'walk' | 'up';
+  /** estrella gigante (modo libre): se cumple al tocarla */
+  giant?: boolean;
+  uid?: number;
 }
+let UID = 0;
 
 const NAME = 'Almendrita';
 const near = (c: GameContext, x: number, z: number, r: number) => Math.hypot(c.player.position.x - x, c.player.position.z - z) < r;
@@ -80,6 +87,19 @@ export class Missions {
   /** se alejó al menos 300 m de la Catedral (para "Volvé a la Catedral") */
   private farFromCat = false;
   private cat: Landmark | undefined;
+  private nearSince = new Map<string, number>();
+  private follow: { find: () => { x: number; z: number } | null; t: number; acc: number } | null = null;
+  // modo libre
+  private freePool: (() => Omit<Mission, 'done' | 'li'> | null)[] = [];
+  private giantSpots: Landmark[] = [];
+  private free: Mission | null = null;
+  private freeWait = -1;
+  private freeLast = -1;
+  private freeN = 0;
+  private giantGot = false;
+  private stars = 0;
+  private starEl = el('b', 'ag-starcount', '⭐ 0');
+  private dots = el('span', 'ag-dots');
   /** frases para la voz */
   onSay: (text: string, important: boolean, force?: boolean) => void = () => {};
 
@@ -89,6 +109,7 @@ export class Missions {
     this.card.append(this.cardVisual, this.arrow, this.bar, this.cardText);
     for (const b of [this.card, this.toggle, this.soundBtn]) b.setAttribute('type', 'button');
     this.toggle.setAttribute('aria-label', 'Lista de misiones (para grandes: mantener apretado)');
+    this.toggle.append(this.starEl, this.dots);
     this.root.append(row, this.card);
     const panel = el('div', 'ag-msheet-panel');
     const close = el('button', 'ag-msheet-close', '✖');
@@ -136,12 +157,20 @@ export class Missions {
         check: (g) => {
           const n = find();
           if (!n) return false;
-          // hay que estar caminando al lado (no vale sobrevolar)
-          if (g.player.mode === 'walk') return near(g, n.x, n.z, 10);
+          // hay que estar caminando AL LADO (≤ 4,5 m, o 2 s a ≤ 10 m): así el familiar queda en cuadro
+          if (g.player.mode === 'walk') {
+            if (near(g, n.x, n.z, 4.5)) return true;
+            if (!near(g, n.x, n.z, 10)) { this.nearSince.delete(id); return false; }
+            const t0 = this.nearSince.get(id) ?? performance.now();
+            this.nearSince.set(id, t0);
+            return performance.now() - t0 >= 2000;
+          }
+          this.nearSince.delete(id);
           if (g.player.mode === 'fly' && near(g, n.x, n.z, 70) && !this.landHinted.has(id)) { this.landHinted.add(id); this.onLandHint(who); }
           return false;
         }, target: find,
-        onDone: (g) => { this.found.add(id); const n = find(); if (n) g.focusOn?.(n.x, n.z, 4); } };
+        kind: 'walk',
+        onDone: (g) => { this.found.add(id); this.nearSince.delete(id); this.follow = { find, t: 4, acc: 1 }; this.followFocus(g, 0); } };
     };
     const home = (id: string): Spec | null => {
       const c = CHARACTERS.find((d) => d.id === id);
@@ -150,11 +179,11 @@ export class Missions {
       const who = label(id);
       const color = (lm as Landmark & { color?: string }).color;
       return { icon: '🏠', face: id, color, text: `Volá a la casa de ${who}`, say: `¡Volá a la casa de ${who}!`, doneSay: `¡Llegaste a la casa de ${who}!`,
-        check: (g) => near(g, lm.x, lm.z, 70), target: () => lm };
+        check: (g) => near(g, lm.x, lm.z, 70), target: () => lm, kind: 'fly' };
     };
     const place = (l: Landmark | undefined, icon: string, text: string, say: string, doneSay: string, r: number, extra?: (g: GameContext) => boolean): Spec | null => {
       if (!l) return null;
-      return { icon, text, say, doneSay, check: (g) => near(g, l.x, l.z, r) && g.player.mode === 'fly' && (!extra || extra(g)), target: () => l };
+      return { icon, text, say, doneSay, check: (g) => near(g, l.x, l.z, r) && g.player.mode === 'fly' && (!extra || extra(g)), target: () => l, kind: 'fly' };
     };
     const byId = (...ids: string[]) => ids.map((i) => lms.find((l) => l.id === i)).find(Boolean);
     const ids = npcs.map((n) => n.id);
@@ -167,9 +196,9 @@ export class Missions {
     // Orden pensado para las distancias reales (inicio en Plaza Mitre): primero lo cercano.
     // A pie sólo se buscan personas, que están en (o cerca de) su casa, a la que ya se llegó volando.
     const order: (Spec | null)[] = [
-      { icon: '🦅', text: '¡Convertite en águila!', say: `¡${NAME}, tocá el águila para volar!`, doneSay: '¡Sos un águila!', check: (g) => g.player.mode === 'fly', target: () => null },
+      { icon: '🦅', text: '¡Convertite en águila!', say: `¡${NAME}, tocá el águila para volar!`, doneSay: '¡Sos un águila!', check: (g) => g.player.mode === 'fly', target: () => null, kind: 'walk' },
       { icon: '☁️', text: 'Volá bien alto', say: '¡Subí bien alto, hasta las nubes!', doneSay: '¡Qué alto volaste!', check: (g) => g.player.mode === 'fly' && heightAboveGround(g) > 100, target: () => null,
-        progress: (g) => (g.player.mode === 'walk' ? 0 : Math.max(0, Math.min(1, heightAboveGround(g) / 100))) },
+        progress: (g) => (g.player.mode === 'walk' ? 0 : Math.max(0, Math.min(1, heightAboveGround(g) / 100))), kind: 'up' },
       ...others.flatMap((o) => [home(o), findPerson(o)]),
       place(this.cat, '⛪', 'Volvé a la Catedral', '¡Volá de vuelta a la Catedral!', '¡Llegaste a la Catedral!', 80, () => this.farFromCat),
       place(rio, '🌊', 'Volá hasta el río', '¡Volá hasta el río!', '¡Llegaste al río!', 90),
@@ -179,6 +208,25 @@ export class Missions {
       mom ? home(mom) : null,
       mom ? findPerson(mom) : null,
     ];
+
+    // Modo libre (después del trofeo): objetivos al azar, sin repetir el último
+    const freeWho = (id: string): Spec | null => {
+      const f = findPerson(id);
+      this.findFns.pop(); // no duplicar el hallazgo casual
+      return f;
+    };
+    const fp = (id: string, icon: string, name: string, r = 120) => place(byId(id), icon, `Volá hasta ${name}`, `¡Volá hasta ${name}!`, `¡Llegaste a ${name}!`, r);
+    this.freePool = [
+      ...ids.flatMap((i) => [() => home(i), () => freeWho(i)]),
+      () => fp('catedral', '⛪', 'la Catedral', 80),
+      () => fp('hipodromo', '🐎', 'el Hipódromo', 250),
+      () => (rio ? place(rio, '🌊', 'Volá hasta el río', '¡Volá hasta el río!', '¡Llegaste al río!', 90) : null),
+      () => fp('plaza-mitre', '🌳', 'la plaza', 90),
+      () => fp('quinta-pueyrredon', '🏛️', 'la quinta', 120),
+      () => fp('paseo-tranvias', '🚋', 'la barranca', 120),
+      () => fp('estacion-mitre', '🚂', 'la estación', 120),
+    ];
+    this.giantSpots = [byId('catedral'), rio, byId('hipodromo')].filter((l): l is Landmark => !!l);
 
     for (const s of order) {
       if (!s) continue;
@@ -209,7 +257,69 @@ export class Missions {
 
   get current() { return this.cur; }
 
+  /** Mientras dura el festejo de "encontraste a X": la cámara sigue al familiar (se mueve). */
+  private followFocus(ctx: GameContext, dt: number) {
+    const f = this.follow;
+    if (!f) return;
+    f.t -= dt; f.acc += dt;
+    if (f.t <= 0) { this.follow = null; return; }
+    if (f.acc >= 0.3) {
+      f.acc = 0;
+      const n = f.find();
+      if (n) ctx.focusOn?.(n.x, n.z, Math.max(0.4, f.t));
+    }
+  }
+
+  /** La estrella gigante del modo libre fue tocada. */
+  giantCollected() { this.giantGot = true; }
+
+  /** Contador grande de estrellas (lo que le importa a ella). */
+  setStars(n: number) {
+    this.stars = n;
+    this.starEl.textContent = `⭐ ${n}`;
+    this.starEl.classList.remove('ag-bump'); void this.starEl.offsetWidth; this.starEl.classList.add('ag-bump');
+  }
+
+  /** Objetivo del camino de estrellas (misión visible). */
+  starGoal(): StarGoal | null {
+    const m = this.cur;
+    if (!m) return null;
+    m.uid ??= ++UID;
+    const t = m.target();
+    return { key: String(m.uid), kind: m.kind ?? (t ? 'fly' : 'walk'), x: t?.x, z: t?.z, giant: m.giant };
+  }
+
+  get freeMode() { return this.items.length > 0 && this.items.every((m) => m.done); }
+
+  private pickFree(ctx: GameContext) {
+    this.freeN++;
+    let spec: Omit<Mission, 'done' | 'li'> | null = null;
+    if (this.freeN % 3 === 0 && this.giantSpots.length) {
+      const l = this.giantSpots[Math.floor(Math.random() * this.giantSpots.length)];
+      this.giantGot = false;
+      spec = { icon: '🌟', text: '¡La estrella gigante!', say: '¡Mirá, una estrella gigante! ¡Volá hasta ella!', doneSay: '¡Atrapaste la estrella gigante!',
+        check: () => this.giantGot, target: () => l, kind: 'fly', giant: true };
+    } else {
+      const p = ctx.player.position;
+      for (let tries = 0; tries < 12 && !spec; tries++) {
+        const k = Math.floor(Math.random() * this.freePool.length);
+        if (k === this.freeLast && this.freePool.length > 1) continue;
+        const c = this.freePool[k]();
+        const t = c?.target();
+        // que no sea "ya estás ahí"
+        if (c && t && Math.hypot(t.x - p.x, t.z - p.z) > 150) { spec = c; this.freeLast = k; }
+      }
+    }
+    if (!spec) { this.freeWait = 5; return; }
+    this.landHinted.clear();
+    this.free = { ...spec, done: false, li: el('li') as HTMLLIElement };
+    this.refresh(ctx);
+    this.onSay(this.free.say, true, true);
+  }
+
   update(dt: number, ctx: GameContext) {
+    this.followFocus(ctx, dt);
+    if (this.freeWait > 0 && (this.freeWait -= dt) <= 0) this.pickFree(ctx);
     this.acc += dt;
     if (this.acc >= 0.25) {
       this.acc = 0;
@@ -220,16 +330,25 @@ export class Missions {
       const m = this.cur;
       if (m && !m.done && m.check(ctx, this.items.filter((x) => x.done).length)) {
         m.done = true; changed = true;
-        const all = this.items.every((x) => x.done);
         m.onDone?.(ctx);
-        this.onComplete(m.doneSay, all, m);
-        this.onSay(all ? `${m.doneSay} ¡Lo lograste todo, Almen! ¡Sos una genia!` : `${m.doneSay} ${PRAISE[this.praise++ % PRAISE.length]}`, true, true);
+        if (m === this.free) {
+          // modo libre: festejo y otro objetivo en un ratito
+          this.free = null;
+          this.freeWait = 4;
+          this.onComplete(m.doneSay, false, m);
+          this.onSay(`${m.doneSay} ${PRAISE[this.praise++ % PRAISE.length]}`, true, true);
+        } else {
+          const all = this.items.every((x) => x.done);
+          this.onComplete(m.doneSay, all, m);
+          this.onSay(all ? `${m.doneSay} ¡Lo lograste todo, Almen! ¡Sos una genia!` : `${m.doneSay} ${PRAISE[this.praise++ % PRAISE.length]}`, true, true);
+          if (all) this.freeWait = 7; // después del trofeo: modo libre
+        }
       } else {
         // hallazgo casual de una persona (no es la misión visible): festejo chico aparte
         for (const f of this.findFns) {
           if (this.found.has(f.id) || (m?.face === f.id && m.icon === '🔎')) continue;
           const n = f.find();
-          if (n && ctx.player.mode === 'walk' && near(ctx, n.x, n.z, 8)) {
+          if (n && ctx.player.mode === 'walk' && near(ctx, n.x, n.z, 6)) {
             this.found.add(f.id);
             this.onFound(`¡Encontraste a ${f.who}!`, f.id);
             this.onSay(`¡Encontraste a ${f.who}!`, true);
@@ -239,7 +358,7 @@ export class Missions {
       }
       if (changed) {
         this.refresh(ctx);
-        if (this.cur && this.announced) this.onSay(this.cur.say, false, true);
+        if (this.cur && this.announced && this.cur !== this.free) this.onSay(this.cur.say, false, true);
       }
     }
     this.updateCard(ctx);
@@ -294,8 +413,11 @@ export class Missions {
 
   private refresh(ctx: GameContext) {
     const done = this.items.filter((m) => m.done).length;
-    this.toggle.textContent = `⭐ ${done}/${this.items.length}`;
-    const cur = this.items.find((m) => !m.done) ?? null;
+    // ⭐ grande = estrellas juntadas; las misiones son los puntitos chicos
+    if (this.dots.childElementCount !== this.items.length) { this.dots.innerHTML = ''; for (const _ of this.items) this.dots.append(el('i')); }
+    this.items.forEach((m, k) => (this.dots.children[k] as HTMLElement).classList.toggle('ag-on', m.done));
+    this.toggle.setAttribute('aria-label', `${this.stars} estrellas, ${done} de ${this.items.length} misiones (para grandes: mantener apretado para ver la lista)`);
+    const cur = this.items.find((m) => !m.done) ?? this.free;
     if (cur !== this.cur) {
       this.cur = cur;
       this.lastArrow = NaN; this.lastBar = NaN;

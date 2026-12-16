@@ -75,5 +75,12 @@ export const sfx = {
   tap: () => tone(660, 0, 0.08, 'triangle', 0.08),
   toEagle: () => { tone(300, 0, 0.45, 'triangle', 0.12, 900); tone(1200, 0.25, 0.3, 'sine', 0.06, 1800); },
   toGirl: () => tone(900, 0, 0.4, 'triangle', 0.12, 300),
+  /** campanita de estrella: sube con la racha (escala pentatónica) */
+  chime: (step: number) => {
+    const P = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24];
+    const f = 784 * Math.pow(2, P[Math.min(step, P.length - 1)] / 12);
+    tone(f, 0, 0.35, 'sine', 0.13); tone(f * 2, 0.05, 0.25, 'triangle', 0.04); tone(f * 1.5, 0.1, 0.3, 'sine', 0.05);
+  },
+  bigStar: () => [523, 659, 784, 1047, 1319, 1568].forEach((f, i) => tone(f, i * 0.08, 0.5, 'triangle', 0.1)),
   win: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.12, 0.35, 'triangle', 0.12)),
 };
