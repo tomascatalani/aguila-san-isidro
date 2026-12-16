@@ -5,7 +5,7 @@ import type * as THREE from 'three';
 export interface InputState {
   /** Movimiento -1..1. y>0 = adelante. En vuelo: x = girar/alabear, y = picar(+)/subir(-) si no hay flapUp */
   move: { x: number; y: number };
-  /** Delta de mirada acumulado este frame, en radianes. El player lo consume y lo pone en 0. */
+  /** Delta de mirada acumulado este frame, en radianes. dx>0 = girar a la derecha, dy>0 = mirar abajo. El player lo consume y lo pone en 0. */
   look: { dx: number; dy: number };
   jump: boolean;        // caminando: saltar. volando: aletear/subir
   sprint: boolean;      // caminando: correr. volando: picada rápida
@@ -38,7 +38,8 @@ export interface PlayerApi {
   init(ctx: GameContext): Promise<void>;
   update(dt: number): void;
   readonly position: THREE.Vector3;
-  readonly heading: number; // radianes, 0 = norte (-Z)
+  /** radianes, sentido horario visto desde arriba: 0 = norte (-Z), π/2 = este (+X). Adelante = (sin h, -cos h) */
+  readonly heading: number;
   readonly mode: PlayerMode;
   readonly speed: number; // m/s
 }
@@ -65,6 +66,8 @@ export interface HumanoidRig {
 }
 
 export interface GameContext {
+  /** Posiciones de los NPC de la familia (lo conecta main desde src/characters). */
+  npcPositions?: () => { id: string; name?: string; x: number; z: number }[];
   /** Lo setea main.ts con la implementación de src/characters. Si falta, usar un placeholder. */
   buildHumanoid?: (characterId: string) => Promise<HumanoidRig>;
   scene: THREE.Scene;
