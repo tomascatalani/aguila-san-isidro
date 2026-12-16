@@ -570,13 +570,49 @@ export function buildGreens(polys: number[][], ground: (x: number, z: number) =>
 }
 
 export function buildSmallWater(polys: number[][], ground: (x: number, z: number) => number, mats: Materials) {
-  const pool = new GeoBuf(), pond = new GeoBuf();
-  const c = new THREE.Color(1, 1, 1);
+  const pool = new GeoBuf(), pond = new GeoBuf(), coping = new GeoBuf();
+  const c = new THREE.Color(1, 1, 1), cCop = new THREE.Color('#e9e5db'), cIn = new THREE.Color('#9fd3e2');
   for (const p of polys) {
     const kind = p[0], ring = p.slice(1); const n = ring.length / 2; if (n < 3) continue;
     let cx = 0, cz = 0; for (let i = 0; i < n; i++) { cx += ring[i * 2]; cz += ring[i * 2 + 1]; }
-    const y = ground(cx / n, cz / n) + (kind === 1 ? 0.12 : 0.1);
+    const g0 = ground(cx / n, cz / n);
+    const y = g0 + 0.1;
     const contour: THREE.Vector2[] = []; for (let i = 0; i < n; i++) contour.push(new THREE.Vector2(ring[i * 2], ring[i * 2 + 1]));
+    if (kind === 1) {
+      // pileta: borde claro de 0,35 m (más alto que el agua) y pared interior celeste: el agua queda hundida
+      let area = 0; for (let i = 0; i < n; i++) { const a = contour[i], b = contour[(i + 1) % n]; area += a.x * b.y - b.x * a.y; }
+      const sgn = area > 0 ? 1 : -1, yc = g0 + 0.24, W = 0.35;
+      const out: THREE.Vector2[] = [];
+      for (let i = 0; i < n; i++) {
+        const pr = contour[(i + n - 1) % n], cu = contour[i], nx_ = contour[(i + 1) % n];
+        const e1 = new THREE.Vector2(cu.x - pr.x, cu.y - pr.y).normalize(), e2 = new THREE.Vector2(nx_.x - cu.x, nx_.y - cu.y).normalize();
+        const nm = new THREE.Vector2(e1.y + e2.y, -(e1.x + e2.x)).multiplyScalar(sgn);
+        const l = nm.length() || 1; nm.multiplyScalar(Math.min(2, 2 / Math.max(0.5, l)) / l);
+        out.push(new THREE.Vector2(cu.x + nm.x * W, cu.y + nm.y * W));
+      }
+      const quad = (a: THREE.Vector3, b: THREE.Vector3, cc: THREE.Vector3, d: THREE.Vector3, col: THREE.Color, up: boolean) => {
+        const nrm = up ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(d, a)).normalize();
+        const base = coping.pos.length / 3;
+        for (const v of [a, b, cc, d]) coping.vert(v.x, v.y, v.z, nrm.x, nrm.y, nrm.z, 0, 0, col);
+        // orientación: la normal geométrica hacia arriba / hacia adentro de la pileta
+        const gn = new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(cc, a));
+        if (up ? gn.y > 0 : gn.dot(nrm) > 0) coping.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+        else coping.idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+      };
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n, a = contour[i], b = contour[j], oa = out[i], ob = out[j];
+        quad(new THREE.Vector3(a.x, yc, a.y), new THREE.Vector3(b.x, yc, b.y), new THREE.Vector3(ob.x, yc, ob.y), new THREE.Vector3(oa.x, yc, oa.y), cCop, true);
+        // pared interior (de la superficie del agua al borde), mirando hacia el agua
+        const A = new THREE.Vector3(a.x, y, a.y), B = new THREE.Vector3(b.x, y, b.y), Bt = new THREE.Vector3(b.x, yc, b.y), At = new THREE.Vector3(a.x, yc, a.y);
+        const inward = new THREE.Vector3(cx / n - (a.x + b.x) / 2, 0, cz / n - (a.y + b.y) / 2);
+        const geo = new THREE.Vector3().subVectors(B, A).cross(new THREE.Vector3().subVectors(At, A));
+        if (geo.dot(inward) > 0) quad(A, B, Bt, At, cIn, false); else quad(B, A, At, Bt, cIn, false);
+        // canto exterior del borde
+        const O1 = new THREE.Vector3(oa.x, g0 - 0.05, oa.y), O2 = new THREE.Vector3(ob.x, g0 - 0.05, ob.y), O2t = new THREE.Vector3(ob.x, yc, ob.y), O1t = new THREE.Vector3(oa.x, yc, oa.y);
+        const go = new THREE.Vector3().subVectors(O2, O1).cross(new THREE.Vector3().subVectors(O1t, O1));
+        if (go.dot(inward) < 0) quad(O1, O2, O2t, O1t, cCop, false); else quad(O2, O1, O1t, O2t, cCop, false);
+      }
+    }
     const gb = kind === 1 ? pool : pond;
     const base = gb.pos.length / 3;
     for (const v of contour) gb.vert(v.x, y, v.y, 0, 1, 0, v.x / 4, v.y / 4, c);
@@ -586,7 +622,7 @@ export function buildSmallWater(polys: number[][], ground: (x: number, z: number
     }
   }
   const meshes: THREE.Mesh[] = [];
-  for (const [gb, m] of [[pool, mats.pool], [pond, mats.pond]] as const) { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.renderOrder = 4; me.receiveShadow = true; meshes.push(me); } }
+  for (const [gb, m] of [[pool, mats.pool], [pond, mats.pond], [coping, mats.detail]] as const) { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.renderOrder = 4; me.receiveShadow = true; meshes.push(me); } }
   return meshes;
 }
 

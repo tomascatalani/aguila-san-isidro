@@ -448,6 +448,16 @@ function trisGeo(tris: number[][][], c: THREE.Vector3): THREE.BufferGeometry {
   return g;
 }
 
+let photoIds: Promise<string[]> | null = null;
+/** ids de casas con foto de fachada (public/homes/index.json; si falta o no es JSON, ninguna). */
+function homePhotoIds(): Promise<string[]> {
+  photoIds ??= fetch(`${import.meta.env.BASE_URL}homes/index.json`)
+    .then((r) => (r.ok && (r.headers.get('content-type') ?? '').includes('json') ? r.json() : []))
+    .then((v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []))
+    .catch(() => []);
+  return photoIds;
+}
+
 export function buildHome(id: string, sx: number, sz: number, fx: number, fz: number, color: string, ground: (x: number, z: number) => number) {
   const spec = HOME_SPECS[id] ?? DEFAULT_HOME;
   const g = new THREE.Group(); g.name = 'casa ' + id;
@@ -635,11 +645,16 @@ export function buildHome(id: string, sx: number, sz: number, fx: number, fz: nu
   beam.position.set(hx, top + beamH / 2 - 1, hz); beam.renderOrder = 19; beam.visible = false; g.add(beam);
   // foto opcional de la fachada: public/homes/<id>.jpg (si existe, cubre el frente del volumen principal)
   const W0 = v0.s[1] - v0.s[0], H0 = v0.floors * FH + 0.25;
-  new THREE.TextureLoader().load(`${import.meta.env.BASE_URL}homes/${id}.jpg`, (t) => {
-    t.colorSpace = THREE.SRGBColorSpace;
-    const ph = new THREE.Mesh(new THREE.PlaneGeometry(W0, H0), new THREE.MeshStandardMaterial({ map: t, roughness: 0.8 }));
-    ph.position.set((X(v0.s[0]) + X(v0.s[1])) / 2, H0 / 2, v0.f[0] - 0.2); ph.rotation.y = Math.PI; g.add(ph);
-  }, undefined, () => { /* sin foto: queda la fachada procedural */ });
+  // solo se pide si el manifiesto public/homes/index.json (lista de ids con foto) la nombra: nada de pedidos a ciegas
+  void homePhotoIds().then((ids) => {
+    if (!ids.includes(id)) return;
+    new THREE.TextureLoader().load(`${import.meta.env.BASE_URL}homes/${id}.jpg`, (t) => {
+      t.colorSpace = THREE.SRGBColorSpace;
+      const ph = new THREE.Mesh(new THREE.PlaneGeometry(W0, H0), new THREE.MeshStandardMaterial({ map: t, roughness: 0.8 }));
+      ph.position.set((X(v0.s[0]) + X(v0.s[1])) / 2, H0 / 2, v0.f[0] - 0.2); ph.rotation.y = Math.PI;
+      g.add(ph); ph.updateMatrixWorld(true);
+    }, undefined, () => { /* sin foto: queda la fachada procedural */ });
+  });
   mergeStatic(g, new Set([flag, beam]));
   g.updateMatrixWorld(true);
   const beamWorld = new THREE.Vector3();
@@ -769,9 +784,9 @@ export function buildShore(grid: { x0: number; z0: number; step: number; nx: num
       for (let k = 0; k < NP; k++) {
         const o = OFF[k] > 0 ? OFF[k] * sc2 : OFF[k];
         const px = x + nxl * o, pz = z + nzl * o;
-        // por encima de los pliegues del suelo, pero nunca flotando: como mucho 0,3 m sobre el suelo del vértice
+        // pegada al suelo: 7-11 cm sobre groundHeight (apenas arriba del suelo maqueta, que va a +5 cm); nunca flota
         const gl = ground(px, pz);
-        const y = k === 0 ? waterY + LIFT[0] : Math.max(waterY + LIFT[k], Math.min(gMax(px, pz), gl + 0.3) + LIFT[k]);
+        const y = k === 0 ? waterY + LIFT[0] : Math.max(waterY + LIFT[k], Math.min(gMax(px, pz), gl + 0.04) + 0.07);
         cc.copy(sand).lerp(mud, Math.min(1, nA * 0.9 + (rnd() - 0.5) * 0.25));
         if (k <= 2) cc.multiplyScalar(0.72 + 0.1 * nB).lerp(wet, 0.35); // mojada
         else if (k >= 4) cc.lerp(grassy, Math.max(0, nB - 0.35) * (k - 3) * 0.35); // pasto ralo hacia tierra

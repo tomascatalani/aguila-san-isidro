@@ -692,6 +692,42 @@ const WALK = new Set(['primary', 'secondary', 'tertiary', 'unclassified', 'resid
 const npcRoads = roadsOut.filter((r) => WALK.has(r.kind) && !r.tunnel && r.pts.some((p) => inBounds(p[0], p[1]))).map((r) => ({ kind: r.kind, p: flat(rdp(r.pts, 0.5)) }));
 const roadsStr = JSON.stringify(npcRoads); total += roadsStr.length;
 fs.writeFileSync(path.join(OUT, 'roads.json'), roadsStr);
+// Vías: tramos encadenados por sus extremos (para que circulen trenes); solo las cadenas largas
+{
+  const rails = roadsOut.filter((r) => r.kind === 'rail' || r.kind === 'light_rail');
+  const key = (p) => `${Math.round(p[0] * 2)},${Math.round(p[1] * 2)}`;
+  const ends = new Map();
+  rails.forEach((r, i) => { for (const p of [r.pts[0], r.pts[r.pts.length - 1]]) { const k = key(p); if (!ends.has(k)) ends.set(k, []); ends.get(k).push(i); } });
+  const used = new Set(), chains = [];
+  const dir = (a, b) => { const d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [(b[0] - a[0]) / d, (b[1] - a[1]) / d]; };
+  for (let i = 0; i < rails.length; i++) {
+    if (used.has(i)) continue;
+    used.add(i); let pts = rails[i].pts.slice();
+    for (let side = 0; side < 2; side++) {
+      for (;;) {
+        const end = pts[pts.length - 1], prev = pts[pts.length - 2], d0 = dir(prev, end);
+        let best = -1, bestDot = 0.7, flip = false;
+        for (const j of ends.get(key(end)) ?? []) {
+          if (used.has(j)) continue;
+          const q = rails[j].pts, rev = key(q[q.length - 1]) === key(end) && key(q[0]) !== key(end);
+          const a = rev ? q[q.length - 1] : q[0], b = rev ? q[q.length - 2] : q[1], d1 = dir(a, b), dot = d0[0] * d1[0] + d0[1] * d1[1];
+          if (dot > bestDot && rails[j].kind === rails[i].kind) { best = j; bestDot = dot; flip = rev; }
+        }
+        if (best < 0) break;
+        used.add(best);
+        const q = flip ? rails[best].pts.slice().reverse() : rails[best].pts;
+        pts = pts.concat(q.slice(1));
+      }
+      pts.reverse();
+    }
+    let len = 0; for (let k = 1; k < pts.length; k++) len += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
+    if (len > 1500) chains.push({ kind: rails[i].kind, len: Math.round(len), p: flat(rdp(pts, 0.5)) });
+  }
+  chains.sort((a, b) => b.len - a.len);
+  const railStr = JSON.stringify(chains.slice(0, 6)); total += railStr.length;
+  fs.writeFileSync(path.join(OUT, 'rails.json'), railStr);
+  console.log('Vías para trenes:', chains.slice(0, 6).map((c) => `${c.kind} ${c.len} m`).join(', '));
+}
 // Altura: Int16 en decímetros
 const hb = new Int16Array(HNX2 * HNZ2); for (let k = 0; k < hb.length; k++) hb[k] = Math.round(heights2[k] * 10);
 fs.writeFileSync(path.join(OUT, 'height.bin'), Buffer.from(hb.buffer)); total += hb.byteLength;

@@ -11,7 +11,7 @@ function latToTileY(lat: number, z: number) { const r = lat * DEG; return ((1 - 
 function tileXToLon(x: number, z: number) { return (x / 2 ** z) * 360 - 180; }
 function tileYToLat(y: number, z: number) { const n = Math.PI - (2 * Math.PI * y) / 2 ** z; return Math.atan(Math.sinh(n)) / DEG; }
 
-interface TexEntry { tex: THREE.Texture | null; loading: boolean; failed: boolean; used: number; }
+interface TexEntry { tex: THREE.Texture | null; loading: boolean; failed: boolean; used: number; fails?: number; retryAt?: number; }
 
 interface TileNode {
   key: string; z: number; x: number; y: number;
@@ -57,6 +57,8 @@ export class SatelliteTerrain {
     let e = this.texCache.get(key);
     if (!e) { e = { tex: null, loading: false, failed: false, used: this.frame }; this.texCache.set(key, e); }
     e.used = this.frame;
+    // un fallo aislado (502, corte) se reintenta con espera creciente
+    if (e.failed && (e.retryAt ?? 0) < performance.now()) e.failed = false;
     if (!e.tex && !e.loading && !e.failed) {
       const q = this.queue.find((t) => t.key === key);
       if (q) q.pri = Math.min(q.pri, pri); else this.queue.push({ key, z, x, y, pri });
@@ -84,7 +86,10 @@ export class SatelliteTerrain {
         tex.minFilter = THREE.LinearMipmapLinearFilter;
         tex.needsUpdate = true;
         e.tex = tex; e.loading = false; this.inflight--;
-      }, undefined, () => { e.failed = true; e.loading = false; this.inflight--; });
+      }, undefined, () => {
+        e.failed = true; e.loading = false; this.inflight--;
+        e.fails = (e.fails ?? 0) + 1; e.retryAt = performance.now() + [2, 5, 15, 60][Math.min(e.fails - 1, 3)] * 1000;
+      });
     }
   }
 

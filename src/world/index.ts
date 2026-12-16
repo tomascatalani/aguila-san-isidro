@@ -8,6 +8,7 @@ import { SatelliteTerrain, probeSatellite } from './terrain';
 import { MaquetaGround, type GroundMeta } from './maqueta';
 import { localToLatLon } from '../core/geo';
 import { buildBuildings, buildGreens, buildRoads, buildSmallWater, buildTrees, carGeometry, carSlots, CAR_COLORS, crownHiGeometry, crownSize, treeHash, treeTrunkH, type Materials, type TreeSet } from './chunkbuild';
+import { Vida, type RailChain } from './vida';
 import { buildCathedral, buildBoats, buildPlazaFurniture, buildHome, buildShore, HOME_COLORS } from './landmarks';
 import { createEnvironment, type Environment } from './env';
 import * as T from './textures';
@@ -17,7 +18,7 @@ import { CESIUM_ION_TOKEN } from '../core/config';
 interface ChunkState {
   key: string; cx: number; cz: number;
   data?: ChunkData; loading?: boolean; crowns?: boolean;
-  built?: boolean; group?: THREE.Group; trees?: TreeSet | null; greens?: THREE.Mesh[]; roadMeshes?: THREE.Mesh[]; detail?: THREE.Mesh[]; cars?: Float32Array; carBox?: number[]; solidsDone?: boolean;
+  built?: boolean; group?: THREE.Group; trees?: TreeSet | null; greens?: THREE.Mesh[]; roadMeshes?: THREE.Mesh[]; detail?: THREE.Mesh[]; cars?: Float32Array; carBox?: number[]; fails?: number; retryAt?: number; solidsDone?: boolean;
 }
 
 export interface WorldDebug {
@@ -79,8 +80,9 @@ class World implements WorldApi {
   // obstáculos chicos (autos estacionados, bancos, faroles, monumento): grilla de 4 m con cajas orientadas
   // [x, z, hx, hz, cos, sin, top] por obstáculo; los autos salen de la misma lista determinista que se dibuja
   private props = new Map<number, number[]>();
+  private vida: Vida | null = null;
   /** objetos sueltos con visibilidad por distancia a la cámara (teselas de costa, mobiliario de la plaza) */
-  private lod: { o: THREE.Object3D; x: number; z: number; r: number; d: number; maxH: number }[] = [];
+  private lod: { o: THREE.Object3D; x: number; z: number; r: number; d: number; maxH: number; freed?: boolean }[] = [];
   /** Nivel del agua del río (y del mundo). */
   waterLevel = 0;
   // copas detalladas: UNA malla instanciada con los árboles a menos de nearTreeR de la cámara (el resto, copa simple por chunk)
@@ -106,10 +108,11 @@ class World implements WorldApi {
     this.low = q === 'low';
     this.root.name = 'world';
     ctx.scene.add(this.root);
-    const [meta, hbuf, roads] = await Promise.all([
+    const [meta, hbuf, roads, rails] = await Promise.all([
       loadJson<Meta>('meta.json'),
       fetch(DATA_URL + 'height.bin').then((r) => { if (!r.ok) throw new Error('world: falta height.bin'); return r.arrayBuffer(); }),
       loadJson<{ kind: string; p: number[] }[]>('roads.json'),
+      loadJson<RailChain[]>('rails.json').catch(() => [] as RailChain[]), // opcional: sin vías, sin trenes
     ]);
     this.meta = meta;
     this.hf = new HeightField(meta.height, hbuf, meta.waterY);
@@ -181,6 +184,17 @@ class World implements WorldApi {
     const puerto = this.landmarks.find((l) => l.id === 'puerto');
     if (puerto) this.osmRoot.add(buildBoats(puerto.x, puerto.z, this.waterY, (x, z) => this.groundHeight(x, z) < this.waterY - 0.8, this.low ? 14 : 40));
 
+    // vida: trenes, globos y bandadas
+    {
+      const ids = ['plaza-mitre', 'hipodromo', 'quinta-pueyrredon'];
+      const spots = ids.map((id) => this.landmarks.find((l) => l.id === id)).filter((l): l is Landmark => !!l).map((l) => ({ x: l.x, z: l.z }));
+      const water: { x: number; z: number }[] = [];
+      const pu = this.landmarks.find((l) => l.id === 'puerto');
+      if (pu) for (const [dx, dz] of [[350, -350], [600, -200], [200, -600]]) if (this.isWater(pu.x + dx, pu.z + dz)) { water.push({ x: pu.x + dx, z: pu.z + dz }); break; }
+      this.vida = new Vida(rails, (x, z) => this.bakedGround(x, z), spots, water, this.low);
+      this.osmRoot.add(this.vida.group);
+    }
+
     this.addAttribution(ctx.uiRoot);
 
     // Chunks: cargamos ya los cercanos al centro (para que isBlocked funcione al aparecer); el resto en segundo plano.
@@ -208,7 +222,7 @@ class World implements WorldApi {
     const ctx = this.ctx, q = ctx.quality;
     this.net = 'online';
     this.terrain = new SatelliteTerrain((x, z) => this.groundHeight(x, z), {
-      maxZoom: this.low ? 18 : 19, radius: this.low ? 3000 : 6500, lodFactor: this.low ? 0.8 : 1.1, segments: this.low ? 16 : 32, maxTextures: this.low ? 160 : 400,
+      maxZoom: this.low ? 18 : 19, radius: this.low ? 3000 : 6500, lodFactor: this.low ? 0.8 : 1.1, segments: this.low ? 16 : 32, maxTextures: this.low ? 120 : 400,
     }, this.aniso);
     this.osmRoot.add(this.terrain.group);
     this.maqueta.setOverlay(true);
@@ -344,7 +358,7 @@ class World implements WorldApi {
       paving: road(T.sidewalkTexture(), { color: '#e6dfd2', vertexColors: true, transparent: true }),
       greenLow: road(null, { vertexColors: true }),
       detail: std({ vertexColors: true, roughness: 0.8 }),
-      pool: std({ color: '#3fb4d0', roughness: 0.05, metalness: 0.1, depthWrite: false, envMapIntensity: 1.2 }),
+      pool: std({ color: '#2b93b8', roughness: 0.2, metalness: 0, envMapIntensity: 0.45 }),
       pond: std({ color: '#3d7fae', roughness: 0.15, depthWrite: false }),
       trunk: std({ color: '#5a4636', roughness: 1 }),
       crown: std({ map: T.leafTexture(), vertexColors: true, roughness: 0.9, envMapIntensity: 0.6 }),
@@ -398,7 +412,12 @@ class World implements WorldApi {
         bb[0] = Math.min(bb[0], c.cars[i]); bb[1] = Math.min(bb[1], c.cars[i + 2]); bb[2] = Math.max(bb[2], c.cars[i]); bb[3] = Math.max(bb[3], c.cars[i + 2]);
       }
       c.carBox = bb;
-    } catch (e) { console.warn(e); } finally { c.loading = false; this.loadingCount--; }
+    } catch (e) {
+      // caché negativa con espera creciente (1, 2, 5, 15, 30 s…); un solo aviso por chunk
+      c.fails = (c.fails ?? 0) + 1;
+      c.retryAt = performance.now() + [1, 2, 5, 15, 30][Math.min(c.fails - 1, 4)] * 1000;
+      if (c.fails === 1) console.warn(e);
+    } finally { c.loading = false; this.loadingCount--; }
   }
 
   /** Publica las copas del chunk en la grilla de alturas (el águila y la cámara pasan por encima). */
@@ -473,12 +492,20 @@ class World implements WorldApi {
     this.env.update(focus, cam);
     this.waterNormal.offset.set(this.time * 0.004, this.time * 0.0025);
     for (const h of this.homes) h.update(this.time, cam.position, camH);
-    for (const l of this.lod) l.o.visible = camH < l.maxH && Math.hypot(l.x - cam.position.x, l.z - cam.position.z) - l.r < l.d;
+    this.vida?.update(dt, this.time, cam.position, focus, camH);
+    for (const l of this.lod) {
+      const dd = Math.hypot(l.x - cam.position.x, l.z - cam.position.z) - l.r;
+      l.o.visible = camH < l.maxH && dd < l.d;
+      // muy lejos: buffers de la GPU liberados (se vuelven a subir solos); las geometrías compartidas no se tocan
+      const m = l.o as THREE.Mesh;
+      if (dd > l.d + 1500) { if (!l.freed && m.isMesh && !(m as THREE.InstancedMesh).isInstancedMesh) { m.geometry.dispose(); l.freed = true; } } else l.freed = false;
+    }
 
     // carga progresiva: datos de los chunks más cercanos sin cargar
     const list = [...this.chunks.values()].sort((a, b) => Math.hypot(a.cx - focus.x, a.cz - focus.z) - Math.hypot(b.cx - focus.x, b.cz - focus.z));
     let n = 0;
-    for (const c of list) { if (!c.data && !c.loading && this.loadingCount < 4) { void this.loadChunk(c); if (++n >= 2) break; } }
+    const now = performance.now();
+    for (const c of list) { if (!c.data && !c.loading && this.loadingCount < 4 && !((c.retryAt ?? 0) > now)) { void this.loadChunk(c); if (++n >= 2) break; } }
     if (!this.osmRoot.visible) return;
     // construir con presupuesto de tiempo
     const t0 = performance.now();
@@ -587,6 +614,7 @@ class World implements WorldApi {
     const s = this.solids.find(x, z);
     if (s) h = Math.max(h, s.top + s.ridge * 0.5);
     const pt = this.propTop(x, z); if (pt > h) h = pt;
+    const tt = this.vida ? this.vida.carTop(x, z) : -Infinity; if (tt > h) h = tt;
     const ct = this.crownTop.get((Math.floor(x / 4) + 4096) * 8192 + (Math.floor(z / 4) + 4096));
     if (ct !== undefined && ct > h) h = ct;
     return Math.max(h, this.waterY);
@@ -636,6 +664,7 @@ class World implements WorldApi {
   isBlocked(x: number, z: number): boolean {
     if (this.solids.find(x, z) !== null) return true;
     if (this.propTop(x, z) > -Infinity) return true;
+    if (this.vida && this.vida.carTop(x, z) > -Infinity) return true; // trenes (se dibujan siempre que estén cerca)
     const gx = Math.floor(x / 2), gz = Math.floor(z / 2);
     for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
       const a = this.trunks.get((gx + i + 8192) * 16384 + (gz + j + 8192)); if (!a) continue;
