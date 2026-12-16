@@ -38,18 +38,19 @@ function toTexture(c: HTMLCanvasElement): THREE.Texture {
 
 /** Mediana del color en mejillas (solo píxeles opacos). null si la foto es B/N o de color raro. */
 function sampleSkin(ctx: CanvasRenderingContext2D): THREE.Color | null {
-  const pts = [[FACE.eyeL - 5, 300], [FACE.eyeR + 5, 300], [256 - 45, 255], [256 + 45, 255]];
-  const rs: number[] = [], gs: number[] = [], bs: number[] = [];
-  for (const [x, y] of pts) {
-    const d = ctx.getImageData(x - 14, y - 14, 28, 28).data;
-    for (let i = 0; i < d.length; i += 4) {
-      if (d[i + 3] < 240) continue;
-      rs.push(d[i]); gs.push(d[i + 1]); bs.push(d[i + 2]);
-    }
+  // toda la cara opaca; se descarta lo oscuro (barba, cejas, ojos, sombras) y los brillos:
+  // la mediana de la franja 40–90 % de luminancia es el tono de piel "iluminado" de la foto
+  const d = ctx.getImageData(0, 0, FACE.size, FACE.size).data;
+  const px: [number, number, number, number][] = [];
+  for (let i = 0; i < d.length; i += 16) {
+    if (d[i + 3] < 240) continue;
+    px.push([d[i], d[i + 1], d[i + 2], d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11]);
   }
-  if (rs.length < 80) return null;
-  const med = (a: number[]) => a.sort((p, q) => p - q)[a.length >> 1];
-  const c = new THREE.Color().setRGB(med(rs) / 255, med(gs) / 255, med(bs) / 255, THREE.SRGBColorSpace);
+  if (px.length < 200) return null;
+  px.sort((p, q) => p[3] - q[3]);
+  const band = px.slice(Math.floor(px.length * 0.4), Math.floor(px.length * 0.9));
+  const med = (k: number) => band.map((p) => p[k]).sort((p, q) => p - q)[band.length >> 1];
+  const c = new THREE.Color().setRGB(med(0) / 255, med(1) / 255, med(2) / 255, THREE.SRGBColorSpace);
   const hsl = c.getHSL({ h: 0, s: 0, l: 0 });
   if (hsl.s < 0.12 || hsl.h > 0.15) return null;
   return c;

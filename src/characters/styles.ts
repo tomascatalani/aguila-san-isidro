@@ -35,7 +35,7 @@ export interface Look {
 // Elegidos mirando las caras reales de public/faces (pelo, barba, piel).
 const FAMILY: Record<string, Partial<Look>> = {
   nena: { hair: '#5b3b26', hairStyle: 'bob', sleeves: 'short', legs: 'long', shoes: '#f8f9fa', skin: '#f3d2bd', build: 'kid', headScale: 1 },
-  tom: { hair: '#1f1713', hairStyle: 'short', beard: true, sleeves: 'short', legs: 'long', shoes: '#212529', skin: '#d9a98a', build: 'man' },
+  tom: { hair: '#1f1713', hairStyle: 'short', beard: false, sleeves: 'short', legs: 'long', shoes: '#212529', skin: '#d9a98a', build: 'man' },
   barbara: { hair: '#3a2417', hairStyle: 'long', sleeves: 'long', legs: 'long', shoes: '#7c2d12', skin: '#e8b99c', build: 'woman' },
   giuli: { hair: '#4a3426', hairStyle: 'bun', sleeves: 'short', legs: 'long', shoes: '#343a40', skin: '#d8a88a', build: 'woman' },
 };

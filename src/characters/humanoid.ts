@@ -234,8 +234,8 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
   const shadows = opts.shadows ?? true;
   const face = await loadFace(look.id, look.skin, look.photo, opts.seed ?? 0);
   const D = dims(look);
-  // piel: la muestreada de la foto, mezclada con la de styles.ts y un poco más clara (la cara tiene algo de brillo propio)
-  const skin = face.skin ? face.skin.clone().lerp(new THREE.Color(look.skin), 0.5).offsetHSL(0, 0, 0.04) : new THREE.Color(look.skin);
+  // piel: la muestreada de la foto (si es B/N o de color raro, la de styles.ts)
+  const skin = face.skin ?? new THREE.Color(look.skin);
   const shirt = new THREE.Color(look.shirt), pants = new THREE.Color(look.pants);
   const shoes = new THREE.Color(look.shoes), hair = new THREE.Color(look.hair);
   const tie = new THREE.Color(look.shirt).offsetHSL(0, 0.1, 0.1);
@@ -397,10 +397,12 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
       p.setZ(i, z0 * D.rz + lift);
     }
     g.rotateY(Math.PI); // mirar hacia -Z
-    g.computeVertexNormals();
+    // normales planas hacia adelante: la figurita no se sombrea por mitades (se ve pareja, como una foto)
+    const nrm = g.getAttribute('normal');
+    for (let i = 0; i < nrm.count; i++) nrm.setXYZ(i, 0, 0.15, -1);
     const mat = new THREE.MeshStandardMaterial({
-      map: face.texture, alphaTest: 0.5, roughness: 0.85,
-      emissive: 0xffffff, emissiveMap: face.texture, emissiveIntensity: 0.08,
+      map: face.texture, alphaTest: 0.5, roughness: 1,
+      emissive: 0xffffff, emissiveMap: face.texture, emissiveIntensity: 0.4,
     });
     mat.alphaToCoverage = true;
     const disc = new THREE.Mesh(g, mat);
@@ -457,9 +459,10 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
   };
   const pJump = (): Pose => {
     const p = zeroPose();
-    p.ulX = [1.0, 0.55]; p.llX = [-1.5, -1.0]; p.ftX = [0.4, 0.3];
-    p.uaZ = [-1.6, 1.6]; p.uaX = [0.3, 0.3]; p.faZ = [-0.5, 0.5];
-    p.chestX = -0.08; p.headX = 0.1;
+    // salto feliz: rodillas arriba y brazos en alto (forma de "V"), no en T
+    p.ulX = [1.05, 0.6]; p.llX = [-1.6, -1.1]; p.ftX = [0.45, 0.35];
+    p.uaZ = [-2.55, 2.55]; p.uaX = [0.2, 0.2]; p.faZ = [-0.25, 0.25];
+    p.chestX = 0.05; p.headX = 0.12;
     return p;
   };
   const pFall = (): Pose => {

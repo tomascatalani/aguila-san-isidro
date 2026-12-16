@@ -37,7 +37,8 @@ LANDMARKER_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarke
 EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
 # Geometría de salida (el juego asume este layout: ver src/characters/face.ts)
-SIZE = 512
+SIZE = 512             # tamaño de trabajo (layout)
+OUT_SIZE = 256          # tamaño del PNG final (el juego lo escala; liviano para la UI)
 EYE_DIST = 150          # distancia entre centros de ojos, px (ojos en x=181 y 331)
 EYE_Y = 190             # altura de la línea de ojos, px
 MIN_SCORE = 0.35        # debajo de esto se avisa que la foto es mala
@@ -185,7 +186,14 @@ def face_mask(f: dict, M: np.ndarray) -> np.ndarray:
     if "lm" in f:
         P = np.c_[f["lm"], np.ones(len(f["lm"]))] @ M.T
         oval = P[FACE_OVAL].astype(np.float32)
+        # mentón: correr los puntos de abajo un poco hacia adentro para cortar justo en el contorno
+        # (que no asome nada debajo: bombilla, cuello, mano)
+        c = oval.mean(0)
+        low = oval[:, 1] > EYE_Y + 0.9 * EYE_DIST
+        oval[low] = c + (oval[low] - c) * 0.965
         cv2.fillPoly(m, [np.round(oval).astype(np.int32)], 1.0)
+        chin = P[[152, 148, 377]][:, 1].max()
+        m[int(chin) - 3:] = 0
         brow_top = P[BROWS][:, 1].min()
         cx = P[FACE_OVAL][:, 0].mean()
         hw = (P[FACE_OVAL][:, 0].max() - P[FACE_OVAL][:, 0].min()) / 2
@@ -202,6 +210,28 @@ def face_mask(f: dict, M: np.ndarray) -> np.ndarray:
     m = cv2.GaussianBlur(m, (0, 0), 6)
     m = (m > 0.5).astype(np.float32)
     return cv2.GaussianBlur(m, (0, 0), 1.2)
+
+
+def paint_over_objects_below_mouth(face: np.ndarray, mask: np.ndarray, f: dict, M: np.ndarray) -> np.ndarray:
+    """Debajo del labio inferior repinta con piel los objetos de color que no es piel (bombilla azul, etc.).
+    Solo toca colores saturados fuera del rango piel/labios: barba, sombras y mentón quedan intactos."""
+    if "lm" not in f:
+        return face
+    P = np.c_[f["lm"], np.ones(len(f["lm"]))] @ M.T
+    y0 = int(P[17][1] + 6)  # borde inferior del labio de abajo
+    hsv = cv2.cvtColor(face, cv2.COLOR_BGR2HSV)
+    h, sat = hsv[..., 0].astype(int), hsv[..., 1].astype(int)
+    skin_hue = (h <= 28) | (h >= 160)
+    bad = np.zeros(mask.shape, np.uint8)
+    bad[y0:] = ((~skin_hue) & (sat > 45))[y0:].astype(np.uint8)
+    bad &= (mask > 0.01).astype(np.uint8)
+    bad = cv2.morphologyEx(bad, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    n = int(bad.sum())
+    if n < 20:
+        return face
+    bad = cv2.dilate(bad, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
+    print(f"  · repinté con piel {n} px de un objeto debajo de la boca")
+    return cv2.inpaint(face, bad * 255, 9, cv2.INPAINT_TELEA)
 
 
 def color_correct(face: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -231,7 +261,7 @@ def cartoon(face: np.ndarray) -> np.ndarray:
 
 def skin_color(face: np.ndarray) -> list[int]:
     """Color de piel medio en mejillas (para debug / metadata)."""
-    pts = [(176, 300), (336, 300), (211, 255), (301, 255)]
+    pts = [(176, 300), (336, 300), (211, 255), (301, 255)]  # en coordenadas de trabajo (512)
     px = np.concatenate([face[y - 15:y + 15, x - 15:x + 15].reshape(-1, 3) for x, y in pts])
     b, g, r = np.median(px, axis=0)
     return [int(r), int(g), int(b)]
@@ -286,15 +316,23 @@ def process_id(det: Detector, folder: Path, out_dir: Path, preview: Path | None,
             print(msg)
         if face_n is not None:
             if face_n < 1 or face_n > len(faces):
-                print(f"  - {p.name}: no tiene cara {face_n}")
+                print(f"  - {p.name}: no tiene cara {face_n} (tiene {len(faces)})")
                 continue
             f = faces[face_n - 1]
         else:
             f = max(faces, key=lambda f: f["box"][2] * f["box"][3])  # la más grande
+        if len(faces) > 1:
+            print(f"    usando la cara {faces.index(f) + 1} de {len(faces)}" + ("" if face_n else " (la más grande; elegí otra con --cara N)"))
+        if abs(f.get("yaw", 0)) > 20 or abs(f.get("pitch", 0)) > 20:
+            print(f"    ojo: cabeza girada (giro {f.get('yaw', 0):.0f}°, inclinación {f.get('pitch', 0):.0f}°): va a quedar de costado")
         s = score_face(img, f)
         print(f"  - {p.name}: puntaje {s['total']:.3f} (frontal {s['frontal']:.2f}, ojos {s['eye_px']:.0f}px, nitidez {s['sharp']:.0f})")
         cands.append((s["total"], p, img, f, s))
     if not cands:
+        stale = out_dir / f"{folder.name}.png"
+        if face_n is not None and stale.exists():
+            stale.unlink()
+            print(f"  !! no se encontró la cara {face_n}: borré {stale.name} viejo para no confundir")
         return None
     cands.sort(key=lambda c: -c[0])
     _, p, img, f, s = cands[0]
@@ -305,11 +343,15 @@ def process_id(det: Detector, folder: Path, out_dir: Path, preview: Path | None,
     face = cv2.warpAffine(img, M, (SIZE, SIZE), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
     mask = face_mask(f, M)
     face = cartoon(color_correct(face, mask))
+    face = paint_over_objects_below_mouth(face, mask, f, M)
     hsv = cv2.cvtColor(face, cv2.COLOR_BGR2HSV)
     if hsv[..., 1][mask > 0.9].mean() < 30:
         print("  !! foto en blanco y negro / poco color: el juego usará la piel de src/characters/styles.ts")
     rgba = cv2.cvtColor(face, cv2.COLOR_BGR2BGRA)
     rgba[..., 3] = (mask * 255).astype(np.uint8)
+    # fuera de la máscara: color de piel (evita halos oscuros al escalar) y alfa 0
+    rgba[mask < 0.01, :3] = np.median(face[mask > 0.9], axis=0).astype(np.uint8)
+    rgba = cv2.resize(rgba, (OUT_SIZE, OUT_SIZE), interpolation=cv2.INTER_AREA)
     out = out_dir / f"{folder.name}.png"
     cv2.imwrite(str(out), rgba, [cv2.IMWRITE_PNG_COMPRESSION, 9])
     print(f"  => elegida {p.name} -> {out.relative_to(ROOT) if out.is_relative_to(ROOT) else out}")

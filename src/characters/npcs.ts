@@ -359,7 +359,7 @@ export function createCharactersImpl(): CharactersApi {
         if (n.stateT <= 0) {
           n.pendingLine = null;
           n.state = 'pause'; n.stateT = 1.2;
-          n.cooldown = 18 + Math.random() * 10;
+          n.cooldown = 45 + Math.random() * 10; // que el saludo no canse
           n.meetCooldown = 90;
         }
         return;
