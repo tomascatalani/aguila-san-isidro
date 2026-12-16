@@ -3,6 +3,37 @@
 import * as THREE from 'three';
 import type { GameContext, InputState, WorldApi, PlayerApi } from '../core/types';
 import { createPlayer } from './index';
+import { loadEagle } from './eagle';
+import { buildHumanoid } from '../characters';
+
+const VIEW = new URLSearchParams(location.search).get('view') ?? 'game';
+
+/** Vitrina del águila: costado, arriba, atrás y 3/4 (para revisar el modelo) */
+async function eagleShowcase() {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.setScissorTest(true);
+  document.getElementById('app')!.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color('#9cc8ef');
+  scene.add(new THREE.HemisphereLight('#eaf4ff', '#7a8a5a', 1.3));
+  const sun = new THREE.DirectionalLight('#fff4e0', 2.2); sun.position.set(3, 6, 2); scene.add(sun);
+  const e = await loadEagle(false);
+  scene.add(e.root);
+  const flap = Number(new URLSearchParams(location.search).get('flap') ?? '0');
+  const views: [number, number, number][] = [[4, 0.2, 0], [0, 4.5, 0.01], [0, 0.8, 4], [-2.6, 1.6, -2.6]];
+  const cams = views.map((v) => { const c = new THREE.PerspectiveCamera(35, (innerWidth / 2) / (innerHeight / 2), 0.1, 100); c.position.set(...v); c.lookAt(0, 0, 0); return c; });
+  const dev = { t: 0, step(sec: number) { for (let t = 0; t < sec; t += 1 / 30) e.update(1 / 30, flap, 1, 0); draw(); } };
+  const draw = () => {
+    const w = innerWidth / 2, h = innerHeight / 2;
+    cams.forEach((c, i) => { const x = (i % 2) * w, y = (1 - Math.floor(i / 2)) * h; renderer.setViewport(x, y, w, h); renderer.setScissor(x, y, w, h); renderer.render(scene, c); });
+  };
+  (window as unknown as { __dev: unknown }).__dev = dev;
+  dev.step(0.1);
+}
+
 
 interface Box { x0: number; x1: number; z0: number; z1: number; top: number; }
 
@@ -33,6 +64,9 @@ function createFakeWorld(): WorldApi {
   // "Catedral": nave + torre en el origen
   addBox(0, 10, 22, 50, 18);
   addBox(0, -18, 9, 9, 62);
+  // pasillo de 2 m de ancho (pruebas de cámara)
+  addBox(-43, 35, 4, 30, 8);
+  addBox(-37, 35, 4, 30, 8);
   // manzanas
   const r = rand(7);
   for (let bx = -1200; bx <= 1200; bx += 110) for (let bz = -1200; bz <= 1200; bz += 110) {
@@ -116,6 +150,7 @@ async function main() {
 
   const input: InputState = { move: { x: 0, y: 0 }, look: { dx: 0, dy: 0 }, jump: false, sprint: false, transform: false };
   const ctx = { scene, camera, renderer, input, uiRoot: document.getElementById('ui')!, quality: 'high' } as GameContext;
+  ctx.buildHumanoid = buildHumanoid;
   ctx.world = createFakeWorld();
   ctx.player = createPlayer();
   await ctx.world.init(ctx);
@@ -145,10 +180,11 @@ async function main() {
 
   const hud = document.getElementById('hud')!;
   const p = ctx.player as PlayerApi & { debug: Record<string, unknown> };
-  const frame = (dt: number) => {
+  const frame = (dt: number, render = true) => {
     readKeys();
     p.update(dt);
     ctx.world.update(dt, p.position);
+    if (!render) return;
     renderer.render(scene, camera);
     const d = p.debug;
     hud.textContent = `modo ${p.mode}  vel ${p.speed.toFixed(1)} m/s  rumbo ${(p.heading * 180 / Math.PI).toFixed(0)}°\n` +
@@ -159,10 +195,11 @@ async function main() {
   const dev = {
     ctx, player: p, manual: false, paused: false,
     /** avanza `sec` segundos con pasos fijos (para pruebas automáticas) */
-    step(sec: number, dt = 1 / 30) { for (let t = 0; t < sec - 1e-6; t += dt) frame(dt); },
+    step(sec: number, dt = 1 / 30, render = true) { for (let t = 0; t < sec - 1e-6; t += dt) frame(dt, render && t + dt >= sec - 1e-6); },
+    frame,
   };
   (window as unknown as { __dev: typeof dev }).__dev = dev;
   const clock = new THREE.Clock();
   renderer.setAnimationLoop(() => { const dt = Math.min(clock.getDelta(), 0.05); if (!dev.paused) frame(dt); });
 }
-main().catch((e) => { console.error(e); document.body.insertAdjacentHTML('beforeend', `<pre style="color:red">${e}</pre>`); });
+(VIEW === 'eagle' ? eagleShowcase() : main()).catch((e) => { console.error(e); document.body.insertAdjacentHTML('beforeend', `<pre style="color:red">${e}</pre>`); });

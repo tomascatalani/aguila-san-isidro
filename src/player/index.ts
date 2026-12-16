@@ -1,28 +1,33 @@
-// Jugador: nena en tercera persona + transformación en águila + vuelo + cámara 360°.
+// Jugador: Almendrita (4 años) en tercera persona + transformación en águila + vuelo + cámara 360°.
+// Todo pensado para una nena chiquita: nada brusco, imposible trabarse o perderse.
 import * as THREE from 'three';
 import type { GameContext, HumanoidAnim, HumanoidRig, PlayerApi, PlayerMode } from '../core/types';
 import { BOUNDS, latLonToLocal } from '../core/geo';
+import { CHARACTERS } from '../core/config';
 import { placeholderGirl } from './girl';
 import { loadEagle, type EagleModel } from './eagle';
-import { TransformFx } from './fx';
+import { EdgeCurtain, SparkTrail, TransformFx, glowSprite } from './fx';
 import { PlayerAudio } from './audio';
 
 // ---------- parámetros de sensación ----------
-const WALK_SPEED = 2.8;      // m/s
-const RUN_SPEED = 6.5;       // m/s (sprint)
+const GIRL_H = CHARACTERS.find((c) => c.id === 'nena')?.heightM ?? 1.05;
+const WALK_SPEED = 2.6;      // m/s
+const RUN_SPEED = 6.0;       // m/s (sprint)
 const GROUND_ACCEL = 16;
-const AIR_ACCEL = 5;
-const JUMP_V = 5.4;
-const GRAVITY = 22;
-const BODY_R = 0.28;
+const AIR_ACCEL = 6;
+const GRAVITY = 18;
+const JUMP_H = 0.9;          // m
+const JUMP_V = Math.sqrt(2 * GRAVITY * JUMP_H);
+const BODY_R = 0.25;
 
 const FLY_CRUISE = 15;       // m/s
 const FLY_MIN = 7;
-const FLY_MAX = 50;
+const FLY_MAX = 48;
 const FLY_CEIL = 600;        // m
 const FLY_CLEAR = 2.5;       // m sobre la superficie
 const TURN_RATE = 1.15;      // rad/s por rad de alabeo
 const MAX_BANK = 0.95;
+const EAGLE_R = 1.6;         // radio de "no tocar paredes"
 
 const TO_FLY_DUR = 1.0;
 const TO_WALK_DUR = 0.9;
@@ -31,18 +36,22 @@ const EDGE_MARGIN = 250;
 const CAM_PITCH_MIN = -0.45;
 const CAM_PITCH_MAX = 1.35;
 const BASE_FOV = 65;
+const MAX_FOV_ADD = 13;      // FOV máx ~78°
 
 const TAU = Math.PI * 2;
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const smooth = (a: number, b: number, t: number) => { const x = clamp((t - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
 const damp = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
+const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
 function localBounds() {
   const nw = latLonToLocal(BOUNDS.north, BOUNDS.west);
   const se = latLonToLocal(BOUNDS.south, BOUNDS.east);
   return { minX: nw.x, maxX: se.x, minZ: nw.z, maxZ: se.z };
 }
+
+interface Landing { t: number; dur: number; p0: THREE.Vector3; p1: THREE.Vector3; p2: THREE.Vector3; p3: THREE.Vector3; prev: THREE.Vector3; }
 
 export function createPlayer(): PlayerApi {
   let ctx!: GameContext;
@@ -61,16 +70,18 @@ export function createPlayer(): PlayerApi {
   // volar
   let heading = 0, pitch = 0, bank = 0, flySpeed = FLY_CRUISE;
   let takeoffT = 0;
-  let landing = false;
+  let land: Landing | null = null;
   let flapSoundT = 0;
   let tuck = 0;
+  let needS = -Infinity;     // altura necesaria suavizada (robusta a superficies ruidosas)
+  let avoidBank = 0;
 
   // transformación
   let transDir: 'toFly' | 'toWalk' = 'toFly';
   let transT = 0;
 
   // cámara
-  let camYaw = 0, camPitch = 0.28, camDist = 4.5, lookIdle = 10;
+  let camYaw = 0, camPitch = 0.25, camDist = 3.5, lookIdle = 10, camPitchAuto = 0;
   const camTarget = new THREE.Vector3();
   const camPos = new THREE.Vector3();
   let camInit = false;
@@ -84,35 +95,58 @@ export function createPlayer(): PlayerApi {
   let rig!: HumanoidRig;
   let eagle!: EagleModel;
   let fx!: TransformFx;
+  let trail!: SparkTrail;
+  let curtain!: EdgeCurtain;
+  const halo = glowSprite();
   let audio: PlayerAudio | null = null;
 
   // ---------- mundo (tolerante a errores) ----------
   const W = () => ctx.world;
-  const safe = (f: () => number, fb = 0) => { try { const v = f(); return Number.isFinite(v) ? v : fb; } catch { return fb; } };
-  const ground = (x: number, z: number) => safe(() => W().groundHeight(x, z));
-  const surface = (x: number, z: number) => safe(() => W().surfaceHeight(x, z), ground(x, z));
-  const isBlk = (x: number, z: number) => { try { return W().isBlocked(x, z); } catch { return false; } };
+  const ground = (x: number, z: number) => { try { return num(W().groundHeight(x, z)); } catch { return 0; } };
+  const surface = (x: number, z: number) => {
+    try { const v = W().surfaceHeight(x, z); if (Number.isFinite(v)) return v; } catch { /* */ }
+    return ground(x, z);
+  };
+  const isBlk = (x: number, z: number) => { try { return !!W().isBlocked(x, z); } catch { return false; } };
   /** altura donde se apoya la nena: el techo si está arriba de un edificio, si no el suelo */
   function support(x: number, z: number, y: number) {
     if (isBlk(x, z)) { const s = surface(x, z); if (y >= s - 0.6) return s; }
     return ground(x, z);
   }
-  function blockedAt(x: number, z: number, y: number) {
-    const pts = [[0, 0], [BODY_R, 0], [-BODY_R, 0], [0, BODY_R], [0, -BODY_R]];
-    for (const [dx, dz] of pts) {
-      const px = x + dx, pz = z + dz;
+  const RING = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]];
+  function blockedAt(x: number, z: number, y: number, r = BODY_R) {
+    for (const [dx, dz] of RING) {
+      const px = x + dx * r, pz = z + dz * r;
       if (isBlk(px, pz) && y < surface(px, pz) - 0.6) return true;
     }
     return false;
   }
+  const inBounds = (x: number, z: number, m: number) => x > B.minX + m && x < B.maxX - m && z > B.minZ + m && z < B.maxZ - m;
   function clampBounds(p: THREE.Vector3, m = 2) {
     p.x = clamp(p.x, B.minX + m, B.maxX - m);
     p.z = clamp(p.z, B.minZ + m, B.maxZ - m);
+  }
+  /** lugar libre en el suelo (calle/plaza) más cercano a (cx,cz) */
+  function findFreeGround(cx: number, cz: number, maxR: number, clearR = 2.5): { x: number; z: number } | null {
+    for (let r = 0; r <= maxR; r += 3) {
+      const nA = Math.max(1, Math.round((TAU * r) / 3));
+      for (let k = 0; k < nA; k++) {
+        const a = (k / nA) * TAU;
+        const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+        if (!inBounds(x, z, 6)) continue;
+        if (isBlk(x, z)) continue;
+        let ok = true;
+        for (let j = 0; j < 6 && ok; j++) { const b = (j / 6) * TAU; if (isBlk(x + Math.cos(b) * clearR, z + Math.sin(b) * clearR)) ok = false; }
+        if (ok) return { x, z };
+      }
+    }
+    return null;
   }
 
   function setAnim(a: HumanoidAnim) {
     if (a !== curAnim) { curAnim = a; try { rig.setAnim(a); } catch { /* */ } }
   }
+  function setRigSpeed(v: number) { try { rig.setSpeed?.(v); } catch { /* */ } }
 
   // ---------- inicio: Plaza Mitre mirando a la Catedral ----------
   function pickStart() {
@@ -129,18 +163,14 @@ export function createPlayer(): PlayerApi {
         sx = look.x + (dx / d) * r; sz = look.z + (dz / d) * r;
       }
     } catch { /* */ }
-    if (blockedAt(sx, sz, ground(sx, sz))) {
-      outer: for (let r = 2; r < 120; r += 2) {
-        for (let a = 0; a < TAU; a += 0.3) {
-          const x = sx + Math.cos(a) * r, z = sz + Math.sin(a) * r;
-          if (!blockedAt(x, z, ground(x, z))) { sx = x; sz = z; break outer; }
-        }
-      }
+    if (blockedAt(sx, sz, ground(sx, sz), 1)) {
+      const f = findFreeGround(sx, sz, 150, 1.2);
+      if (f) { sx = f.x; sz = f.z; }
     }
     pos.set(sx, ground(sx, sz), sz);
     facing = Math.atan2(look.x - sx, -(look.z - sz));
     camYaw = facing;
-    camPitch = 0.22;
+    camPitch = 0.25;
   }
 
   // ---------- transformación ----------
@@ -148,33 +178,99 @@ export function createPlayer(): PlayerApi {
     mode = 'transforming';
     transDir = 'toFly';
     transT = 0;
-    heading = facing; pitch = 0.5; bank = 0; flySpeed = 8; landing = false;
-    fx.trigger(pos.clone().add(new THREE.Vector3(0, 0.8, 0)));
+    heading = facing; pitch = 0.5; bank = 0; flySpeed = 8; land = null; avoidBank = 0; needS = -Infinity;
+    fx.trigger(pos.clone().add(new THREE.Vector3(0, 0.6, 0)));
     audio?.sparkle(true);
     audio?.scream();
     eagleHolder.visible = true;
     eagleHolder.scale.setScalar(0.001);
+    setRigSpeed(0);
   }
   function startToWalk() {
     mode = 'transforming';
     transDir = 'toWalk';
     transT = 0;
-    landing = false;
+    land = null;
     fx.trigger(pos.clone());
     audio?.sparkle(false);
     girlHolder.visible = true;
     girlHolder.scale.setScalar(0.001);
     setAnim('fall');
+    setRigSpeed(0);
+  }
+
+  /** "Paracaídas mágico": bajada guiada de 1,2–3,2 s a un lugar libre del suelo, con chispas. */
+  function startLanding() {
+    const h = pos.y - surface(pos.x, pos.z);
+    if (h < 2.5 && !isBlk(pos.x, pos.z)) { startToWalk(); return; }
+    const fx_ = Math.sin(heading), fz = -Math.cos(heading);
+    const ahead = clamp(h * 0.35, 4, 50);
+    const cx = pos.x + fx_ * ahead, cz = pos.z + fz * ahead;
+    const spot = findFreeGround(cx, cz, 90) ?? findFreeGround(pos.x, pos.z, 150) ?? { x: cx, z: cz };
+    const ty = support(spot.x, spot.z, -Infinity) + 1.0;
+    const p0 = pos.clone();
+    const p3 = new THREE.Vector3(spot.x, ty, spot.z);
+    // lo más alto en el camino (para no atravesar edificios)
+    let top = ty;
+    for (let i = 1; i < 16; i++) {
+      const u = i / 16;
+      top = Math.max(top, surface(p0.x + (p3.x - p0.x) * u, p0.z + (p3.z - p0.z) * u));
+    }
+    const lead = Math.min(Math.max(h, 4) * 0.35, 20);
+    const p1 = new THREE.Vector3(p0.x + fx_ * lead, Math.max(p0.y, top + 4), p0.z + fz * lead);
+    const p2 = new THREE.Vector3(p3.x, Math.max(p3.y + Math.min(Math.max(h, 4) * 0.35, 18), top + 4), p3.z);
+    const dur = clamp(1.0 + h / 140, 1.2, 3.2);
+    land = { t: 0, dur, p0, p1, p2, p3, prev: p0.clone() };
+    audio?.sparkle(false);
+  }
+
+  const _b = new THREE.Vector3();
+  function bezier(L: Landing, u: number, out: THREE.Vector3) {
+    const v = 1 - u;
+    out.set(0, 0, 0)
+      .addScaledVector(L.p0, v * v * v).addScaledVector(L.p1, 3 * v * v * u)
+      .addScaledVector(L.p2, 3 * v * u * u).addScaledVector(L.p3, u * u * u);
+    return out;
+  }
+  function updateLanding(dt: number) {
+    const L = land!;
+    L.t = Math.min(1, L.t + dt / L.dur);
+    const u = 1 - (1 - L.t) * (1 - L.t); // rápido al principio, frena al final
+    bezier(L, u, _b);
+    // seguridad: nunca dentro de un edificio ni bajo el suelo
+    const sh = surface(_b.x, _b.z);
+    if (L.t < 0.95 && _b.y < sh + 0.5) _b.y = sh + 0.5;
+    const dx = _b.x - L.prev.x, dy = _b.y - L.prev.y, dz = _b.z - L.prev.z;
+    const hd = Math.hypot(dx, dz);
+    if (dt > 0) flySpeed = Math.hypot(hd, dy) / dt;
+    if (hd > 1e-4) {
+      const nh = Math.atan2(dx, -dz);
+      const dh = wrap(nh - heading);
+      heading = wrap(heading + dh * damp(6, dt));
+      bank += (clamp(dh * 3, -0.6, 0.6) - bank) * damp(4, dt);
+    }
+    const pt = Math.atan2(dy, Math.max(hd, 1e-3));
+    pitch += (clamp(pt, -1.0, 0.6) - pitch) * damp(6, dt);
+    pos.copy(_b);
+    L.prev.copy(_b);
+    eagle.update(dt, L.t > 0.55 ? 1 : 0.3, L.t > 0.55 ? 1.9 : 1.2, L.t < 0.5 ? 0.6 : 0);
+    eagleHolder.position.copy(pos);
+    eagleHolder.rotation.set(pitch * 0.6, -heading, -bank);
+    audio?.wind(Math.min(flySpeed, 40), true);
+    if (L.t >= 1) startToWalk();
   }
 
   function updateTransform(dt: number) {
     transT += dt;
-    const fwd = new THREE.Vector3(Math.sin(heading), 0, -Math.cos(heading));
+    const fwdX = Math.sin(heading), fwdZ = -Math.cos(heading);
     if (transDir === 'toFly') {
       const t = transT / TO_FLY_DUR;
       pos.y += (1.5 + 10 * t) * dt;
-      const nx = pos.x + fwd.x * 6 * t * dt, nz = pos.z + fwd.z * 6 * t * dt;
-      if (!(isBlk(nx, nz) && pos.y < surface(nx, nz))) { pos.x = nx; pos.z = nz; }
+      const step = 6 * t * dt;
+      const nx = pos.x + fwdX * step, nz = pos.z + fwdZ * step;
+      // avanzar solo si delante hay lugar para el águila (no pegarse a la pared)
+      if (!blockedAt(nx + fwdX * EAGLE_R, nz + fwdZ * EAGLE_R, pos.y, 0.5)) { pos.x = nx; pos.z = nz; }
+      else if (!blockedAt(pos.x - fwdX * 0.5, pos.z - fwdZ * 0.5, pos.y, 0.5)) { pos.x -= fwdX * 2.5 * dt; pos.z -= fwdZ * 2.5 * dt; } // alejarse de la pared
       const gs = 1 - smooth(0.05, 0.5, t);
       girlHolder.scale.set(gs, gs * (1 + 0.4 * (1 - gs)), gs);
       girlHolder.rotation.y = -facing + t * t * 14;
@@ -195,9 +291,9 @@ export function createPlayer(): PlayerApi {
       }
     } else {
       const t = transT / TO_WALK_DUR;
-      flySpeed *= Math.exp(-dt * 4);
-      const nx = pos.x + fwd.x * flySpeed * dt, nz = pos.z + fwd.z * flySpeed * dt;
-      if (!blockedAt(nx, nz, pos.y)) { pos.x = nx; pos.z = nz; }
+      flySpeed *= Math.exp(-dt * 5);
+      const nx = pos.x + fwdX * flySpeed * dt, nz = pos.z + fwdZ * flySpeed * dt;
+      if (!blockedAt(nx, nz, pos.y, 0.6)) { pos.x = nx; pos.z = nz; }
       clampBounds(pos);
       const sup = support(pos.x, pos.z, pos.y);
       pos.y = Math.max(sup, pos.y + (sup - pos.y) * damp(6, dt));
@@ -215,9 +311,10 @@ export function createPlayer(): PlayerApi {
         eagleHolder.visible = false;
         girlHolder.scale.setScalar(1);
         pos.y = sup;
-        vel.set(fwd.x, 0, fwd.z).multiplyScalar(Math.min(flySpeed, 2));
+        vel.set(0, 0, 0);
         grounded = true;
         camPitch = clamp(camPitch, 0.1, 0.6);
+        lookIdle = 10;
       }
     }
   }
@@ -225,26 +322,53 @@ export function createPlayer(): PlayerApi {
   // ---------- caminar ----------
   function updateWalk(dt: number) {
     const inp = ctx.input;
-    const mx = clamp(inp.move.x, -1, 1), my = clamp(inp.move.y, -1, 1);
-    // movimiento relativo a la cámara
+    const mx = clamp(num(inp.move.x), -1, 1), my = clamp(num(inp.move.y), -1, 1);
+
+    // si por algo quedó dentro de un edificio (mundo cargado tarde, etc.), sacarla al lugar libre más cercano
+    if (blockedAt(pos.x, pos.z, pos.y, 0)) {
+      const f = findFreeGround(pos.x, pos.z, 60, 0.8);
+      if (f) { pos.x = f.x; pos.z = f.z; pos.y = ground(f.x, f.z); vel.set(0, 0, 0); }
+    }
+
+    // movimiento relativo a la cámara (de costado = camina de costado; la cámara no la persigue)
     let wx = Math.cos(camYaw) * mx + Math.sin(camYaw) * my;
     let wz = Math.sin(camYaw) * mx - Math.cos(camYaw) * my;
     const wl = Math.hypot(wx, wz);
     if (wl > 1) { wx /= wl; wz /= wl; }
+
+    // borde del mapa: la componente hacia afuera se convierte en caminar a lo largo del borde
+    // (nunca queda empujando quieta contra una pared invisible; además se ve la cortina mágica)
+    const EDGE_SOFT = 4;
+    const soft = (d: number) => clamp(1 - d / EDGE_SOFT, 0, 1);
+    const kW = soft(pos.x - B.minX), kE = soft(B.maxX - pos.x), kN = soft(pos.z - B.minZ), kS = soft(B.maxZ - pos.z);
+    if ((kW > 0 && wx < 0) || (kE > 0 && wx > 0)) {
+      const out = Math.abs(wx) * (wx < 0 ? kW : kE);
+      wx -= Math.sign(wx) * out;
+      wz += (wz !== 0 ? Math.sign(wz) : (Math.sin(facing) * Math.cos(facing) >= 0 ? 1 : -1)) * out;
+    }
+    if ((kN > 0 && wz < 0) || (kS > 0 && wz > 0)) {
+      const out = Math.abs(wz) * (wz < 0 ? kN : kS);
+      wz -= Math.sign(wz) * out;
+      wx += (wx !== 0 ? Math.sign(wx) : 1) * out;
+    }
+
     const maxSpd = inp.sprint ? RUN_SPEED : WALK_SPEED;
     const tvx = wx * maxSpd, tvz = wz * maxSpd;
     const acc = (grounded ? GROUND_ACCEL : AIR_ACCEL) * dt;
     const dvx = tvx - vel.x, dvz = tvz - vel.z, dl = Math.hypot(dvx, dvz);
     if (dl > acc) { vel.x += (dvx / dl) * acc; vel.z += (dvz / dl) * acc; } else { vel.x = tvx; vel.z = tvz; }
 
-    if (wl > 0.1) {
+    const wl2 = Math.hypot(wx, wz);
+    if (wl2 > 0.1) {
       const tf = Math.atan2(wx, -wz);
       facing = wrap(facing + wrap(tf - facing) * damp(grounded ? 12 : 5, dt));
     }
 
+    // salto (integración exacta de la parábola: misma altura con cualquier dt)
     if (inp.jump && !jumpHeld && grounded) { vel.y = JUMP_V; grounded = false; }
-    jumpHeld = inp.jump;
-    vel.y -= GRAVITY * dt;
+    jumpHeld = !!inp.jump;
+    const vy0 = vel.y;
+    if (!grounded) { vel.y -= GRAVITY * dt; } else if (vel.y < 0) vel.y = 0;
 
     // horizontal, deslizando contra paredes
     const nx = pos.x + vel.x * dt, nz = pos.z + vel.z * dt;
@@ -253,27 +377,28 @@ export function createPlayer(): PlayerApi {
     else if (!blockedAt(pos.x, nz, pos.y)) { pos.z = nz; vel.x = 0; }
     else { vel.x = 0; vel.z = 0; }
     const bx = pos.x, bz = pos.z;
-    clampBounds(pos);
+    clampBounds(pos, 0.5);
     if (bx !== pos.x) vel.x = 0;
     if (bz !== pos.z) vel.z = 0;
 
     // vertical
-    pos.y += vel.y * dt;
+    if (!grounded) pos.y += vy0 * dt - 0.5 * GRAVITY * dt * dt;
     const sup = support(pos.x, pos.z, pos.y);
     if (pos.y <= sup) { pos.y = sup; vel.y = 0; grounded = true; }
-    else if (grounded && vel.y <= 0 && pos.y - sup < 0.4) { pos.y = sup; vel.y = 0; }
-    else grounded = false;
+    else if (grounded && pos.y - sup < 0.4) { pos.y = sup; vel.y = 0; }   // bajar cordones/pendientes pegada al piso
+    else if (grounded) { grounded = false; vel.y = 0; }                      // se cayó de un borde
 
     const hs = Math.hypot(vel.x, vel.z);
     if (!grounded) setAnim(vel.y > 0 ? 'jump' : 'fall');
-    else if (hs > 4.0) setAnim('run');
-    else if (hs > 0.3) setAnim('walk');
+    else if (hs > 3.8) setAnim('run');
+    else if (hs > 0.25) setAnim('walk');
     else setAnim('idle');
+    setRigSpeed(grounded ? hs : 0);
 
-    // la cámara se acomoda sola detrás si la nena avanza y no se está mirando
-    if (hs > 1 && lookIdle > 1.5) {
+    // recentrado de cámara: solo si avanza derecho hacia adelante y no está mirando; muy suave
+    if (lookIdle > 2.5 && Math.abs(mx) < 0.25 && my > 0.5 && hs > 1) {
       const d = wrap(facing - camYaw);
-      if (Math.abs(d) < 1.9) camYaw = wrap(camYaw + d * damp(0.9 * Math.min(1, hs / RUN_SPEED), dt));
+      camYaw = wrap(camYaw + d * damp(0.4, dt));
     }
     audio?.wind(hs, false);
     girlHolder.position.copy(pos);
@@ -282,51 +407,68 @@ export function createPlayer(): PlayerApi {
   }
 
   // ---------- volar ----------
+  function freeAhead(h: number, d: number, y: number) {
+    // altura máxima de obstáculos en una dirección
+    let m = -Infinity;
+    for (const k of [0.5, 1]) m = Math.max(m, surface(pos.x + Math.sin(h) * d * k, pos.z - Math.cos(h) * d * k));
+    return m - y;
+  }
   function updateFly(dt: number) {
     const inp = ctx.input;
-    const mx = clamp(inp.move.x, -1, 1), my = clamp(inp.move.y, -1, 1);
-    const flap = inp.jump;
+    const mx = clamp(num(inp.move.x), -1, 1), my = clamp(num(inp.move.y), -1, 1);
+    const flap = !!inp.jump;
     const fwdX = Math.sin(heading), fwdZ = -Math.cos(heading);
     const here = surface(pos.x, pos.z);
 
     // --- cabeceo objetivo ---
     let pt = -0.06; // planeo: pierde ~1 m/s
-    if (landing) {
-      const h = pos.y - here;
-      const vs = -clamp(h * 0.6, 3, 40);
-      pt = Math.asin(clamp(vs / Math.max(flySpeed, 6), -0.8, 0.1));
-    } else {
-      if (my > 0.05) pt = -0.7 * my;          // picar
-      else if (my < -0.05) pt = 0.4 * -my;    // subir sin aletear (pierde velocidad)
-      if (flap) pt = Math.max(pt, 0.5);
-      if (inp.sprint) pt = Math.min(pt, -0.9);
-      if (takeoffT > 0) pt = Math.max(pt, 0.45 * Math.min(1, takeoffT));
+    if (my > 0.05) pt = -0.7 * my;          // picar
+    else if (my < -0.05) pt = 0.4 * -my;    // subir sin aletear (pierde velocidad)
+    if (flap) pt = Math.max(pt, 0.5);
+    if (inp.sprint) pt = Math.min(pt, -0.9);
+    if (takeoffT > 0) pt = Math.max(pt, 0.45 * Math.min(1, takeoffT));
+
+    // --- mirar adelante, proporcional a la velocidad ---
+    const v = Math.max(flySpeed, 10);
+    let need = here + FLY_CLEAR;
+    let wallD = Infinity, wallTop = -Infinity;
+    for (const tt of [0.15, 0.35, 0.6, 1.0, 1.5, 2.1]) {
+      const d = tt * v;
+      const sh = surface(pos.x + fwdX * d, pos.z + fwdZ * d);
+      if (sh > here + 1) {
+        need = Math.max(need, sh + 3);
+        if (sh + 2 > pos.y && d < wallD) { wallD = d; wallTop = sh; }
+      } else need = Math.max(need, sh + FLY_CLEAR);
     }
-    // evitar obstáculos mirando adelante
-    let need = here + (landing ? 0.3 : FLY_CLEAR);
-    const la = Math.max(1, flySpeed / 12);
-    for (const d of [6, 14, 26, 42]) {
-      const sh = surface(pos.x + fwdX * d * la, pos.z + fwdZ * d * la);
-      if (landing) { if (sh > pos.y - 2.5) need = Math.max(need, sh + 1.5); } // solo lo que chocaría
-      else if (sh > here + 1) need = Math.max(need, sh + 3);
-      else need = Math.max(need, sh + FLY_CLEAR);
+    // suavizado: sube rápido, baja lento (teselas ruidosas / árboles no hacen temblar)
+    needS = needS === -Infinity ? need : needS + (need - needS) * damp(need > needS ? 8 : 1.2, dt);
+    if (pos.y < needS + 3) pt = Math.max(pt, clamp((needS + 3 - pos.y) / 8, 0, 0.9));
+    // obstáculo alto y cerca: mejor esquivarlo de costado que trepar como ascensor
+    let wantAvoid = 0;
+    if (wallD < Infinity) {
+      const climb = wallTop + 3 - pos.y;
+      if (climb / wallD > 0.5) {
+        const l = freeAhead(heading - 0.8, wallD + 6, pos.y), r = freeAhead(heading + 0.8, wallD + 6, pos.y);
+        const side = l < r ? -1 : 1;
+        wantAvoid = side * MAX_BANK * clamp(1.6 - wallD / (v * 1.2), 0.4, 1);
+        flySpeed = Math.max(FLY_MIN + 2, flySpeed * Math.exp(-dt * 1.2 * clamp(30 / wallD, 0, 3)));
+      }
     }
-    const margin = landing ? 0.5 : 3;
-    if (pos.y < need + margin) pt = Math.max(pt, clamp((need + margin - pos.y) / 8, 0, 1.0));
+    avoidBank += (wantAvoid - avoidBank) * damp(5, dt);
     // techo de vuelo
     if (pos.y > FLY_CEIL - 40) pt = Math.min(pt, -((pos.y - (FLY_CEIL - 40)) / 40) * 0.35);
 
-    pitch += (pt - pitch) * damp(landing ? 3 : 2.6, dt);
+    pitch += (pt - pitch) * damp(2.6, dt);
 
     // --- velocidad (energía arcade) ---
     let acc = -9.8 * Math.sin(pitch) * 0.9;
-    acc += ((landing ? 11 : FLY_CRUISE) - flySpeed) * 0.35;
+    acc += (FLY_CRUISE - flySpeed) * 0.35;
     if (flap) acc += 9;
-    if (inp.sprint && !landing) acc += 4;
-    flySpeed = clamp(flySpeed + acc * dt, FLY_MIN, landing ? 40 : FLY_MAX);
+    if (inp.sprint) acc += 4;
+    flySpeed = clamp(flySpeed + acc * dt, FLY_MIN, FLY_MAX);
 
     // --- giro con alabeo ---
-    let bt = mx * MAX_BANK;
+    let bt = clamp(mx * MAX_BANK + avoidBank, -MAX_BANK, MAX_BANK);
     const edge = Math.max(
       B.minX + EDGE_MARGIN - pos.x, pos.x - (B.maxX - EDGE_MARGIN),
       B.minZ + EDGE_MARGIN - pos.z, pos.z - (B.maxZ - EDGE_MARGIN));
@@ -339,29 +481,37 @@ export function createPlayer(): PlayerApi {
     bank += (bt - bank) * damp(3, dt);
     heading = wrap(heading + bank * TURN_RATE * dt * clamp(18 / flySpeed, 0.5, 1.3));
 
-    // --- integrar ---
+    // --- integrar con radio: nunca a menos de EAGLE_R de una pared ---
     const cp = Math.cos(pitch);
-    const nx = pos.x + Math.sin(heading) * cp * flySpeed * dt;
-    const nz = pos.z - Math.cos(heading) * cp * flySpeed * dt;
+    const hx = Math.sin(heading) * cp * flySpeed * dt, hz = -Math.cos(heading) * cp * flySpeed * dt;
     let ny = pos.y + Math.sin(pitch) * flySpeed * dt;
-    const shN = surface(nx, nz);
-    const wall = isBlk(nx, nz) && shN - pos.y > 1;
-    if (wall) {
-      // pared: no atravesar; frenar y subir
-      ny = pos.y + Math.max(8, flySpeed * 0.6) * dt;
-      flySpeed = Math.max(FLY_MIN, flySpeed * Math.exp(-dt * 3));
-      pitch = Math.max(pitch, 0.6);
-    } else {
-      pos.x = nx; pos.z = nz;
-      const minY = shN + (landing ? 0.3 : 1.2);
-      if (ny < minY) { ny = minY; if (pitch < 0) pitch *= 0.5; }
+    const hits = (x: number, z: number, y: number) => {
+      const fx = Math.sin(heading), fz = -Math.cos(heading);
+      for (const [ox, oz] of [[0, 0], [fx, fz], [fz, -fx], [-fz, fx]]) {
+        const px = x + ox * EAGLE_R, pz = z + oz * EAGLE_R;
+        if (isBlk(px, pz) && y < surface(px, pz) + 0.5) return true;
+      }
+      return false;
+    };
+    if (!hits(pos.x + hx, pos.z + hz, ny)) { pos.x += hx; pos.z += hz; }
+    else if (!hits(pos.x + hx, pos.z, ny)) { pos.x += hx; heading = wrap(heading + wrap(Math.atan2(hx, 0) - heading) * damp(3, dt)); }
+    else if (!hits(pos.x, pos.z + hz, ny)) { pos.z += hz; heading = wrap(heading + wrap(Math.atan2(0, -hz) - heading) * damp(3, dt)); }
+    else {
+      // de frente contra la pared: girar para salir (nunca quedarse pegada)
+      heading = wrap(heading + (avoidBank >= 0 ? 1 : -1) * 2.2 * dt);
+      flySpeed = Math.max(FLY_MIN, flySpeed * Math.exp(-dt * 2));
+      ny = pos.y + 2 * dt;
     }
+    // piso/techos: empuje suave hacia arriba (sin saltos por ruido)
+    const shN = surface(pos.x, pos.z);
+    const minY = shN + 1.2;
+    if (ny < minY) { ny = Math.max(shN + 0.4, ny + (minY - ny) * damp(14, dt)); if (pitch < 0) pitch *= 0.6; }
     pos.y = Math.min(ny, FLY_CEIL);
     clampBounds(pos, 5);
     takeoffT = Math.max(0, takeoffT - dt);
 
     // --- visual ---
-    const flapping = flap || takeoffT > 0 || pitch > 0.2 || flySpeed < 10 || (landing && pos.y - here < 12);
+    const flapping = flap || takeoffT > 0 || pitch > 0.2 || flySpeed < 10;
     tuck += ((inp.sprint || pitch < -0.6 ? 1 : 0) - tuck) * damp(3, dt);
     eagle.update(dt, flapping ? 1 : 0, flap ? 1.7 : 1.1, tuck);
     eagleHolder.position.copy(pos);
@@ -371,31 +521,30 @@ export function createPlayer(): PlayerApi {
       if (flapSoundT <= 0) { audio?.flap(flap ? 1 : 0.6); flapSoundT = flap ? 0.42 : 0.7; }
     }
     audio?.wind(flySpeed, true);
-
-    // --- aterrizaje ---
-    if (landing && pos.y - surface(pos.x, pos.z) < 2.5) startToWalk();
   }
 
   // ---------- cámara ----------
-  /** recorta la distancia para que la cámara no se meta en edificios ni en el suelo */
+  const camHit = (x: number, y: number, z: number) =>
+    y < ground(x, z) + 0.25 || (isBlk(x, z) && y < surface(x, z) + 0.25);
+  /** distancia libre desde target en dirección dir (puede acercarse hasta casi la cabeza) */
   function clipDistance(target: THREE.Vector3, dir: THREE.Vector3, dist: number) {
-    const step = 0.4;
-    for (let d = step; d <= dist; d += step) {
-      const x = target.x + dir.x * d, y = target.y + dir.y * d, z = target.z + dir.z * d;
-      if (y < ground(x, z) + 0.35 || (isBlk(x, z) && y < surface(x, z) + 0.35)) return Math.max(0.6, d - step);
+    const step = 0.2;
+    for (let d = 0.3; d <= dist + 1e-6; d += step) {
+      if (camHit(target.x + dir.x * d, target.y + dir.y * d, target.z + dir.z * d)) return Math.max(0.25, d - 0.3);
     }
     return dist;
   }
 
   const _focus = new THREE.Vector3();
   const _back = new THREE.Vector3();
+  const backDir = (yaw: number, p: number, out: THREE.Vector3) => { const c = Math.cos(p); return out.set(-Math.sin(yaw) * c, Math.sin(p), Math.cos(yaw) * c); };
   function updateCamera(dt: number) {
     const cam = ctx.camera;
-    const flying = mode === 'fly' || (mode === 'transforming' && transDir === 'toFly' && transT > 0.5);
+    const flyingCam = mode === 'fly' || land !== null || (mode === 'transforming' && transDir === 'toFly' && transT > 0.5);
     const focus = _focus.copy(pos);
-    focus.y += flying ? 0.4 : (mode === 'transforming' ? 1.0 : 1.25);
+    focus.y += flyingCam ? 0.4 : (mode === 'transforming' ? GIRL_H * 0.8 : GIRL_H * 0.9);
 
-    if (flying && lookIdle > 2.2) {
+    if (flyingCam && lookIdle > 2.2) {
       // la cámara vuelve sola detrás del águila
       camYaw = wrap(camYaw + wrap(heading - camYaw) * damp(2.2, dt));
       const wantPitch = clamp(0.26 - pitch * 0.35, 0.08, 0.7);
@@ -403,34 +552,65 @@ export function createPlayer(): PlayerApi {
     }
     camPitch = clamp(camPitch, CAM_PITCH_MIN, CAM_PITCH_MAX);
 
-    const spd = mode === 'fly' ? flySpeed : Math.hypot(vel.x, vel.z);
-    const wantDist = flying ? 6.5 + clamp((spd - 10) * 0.08, 0, 3)
-      : mode === 'transforming' ? 6 : 4.3 + 0.5 * clamp(spd / RUN_SPEED, 0, 1);
+    const spd = mode === 'fly' || land ? flySpeed : Math.hypot(vel.x, vel.z);
+    const wantDist = flyingCam ? 4.6 + clamp((spd - 10) * 0.05, 0, 1.8)
+      : mode === 'transforming' ? 5 : 3.3 + 0.5 * clamp(spd / RUN_SPEED, 0, 1);
 
     if (!camInit) { camTarget.copy(focus); camDist = wantDist; }
-    camTarget.lerp(focus, damp(flying ? 12 : 18, dt));
+    camTarget.lerp(focus, damp(land ? 25 : 18, dt));
 
-    const cp = Math.cos(camPitch);
-    const back = _back.set(-Math.sin(camYaw) * cp, Math.sin(camPitch), Math.cos(camYaw) * cp);
-    const allowed = clipDistance(camTarget, back, wantDist);
-    // se acerca rápido si hay obstáculo, se aleja suave
-    camDist += (Math.min(wantDist, allowed) - camDist) * damp(allowed < camDist ? 25 : 3, dt);
-    camDist = Math.min(camDist, allowed);
+    // "bigotes": si atrás hay obstáculo, probar mirar un poco más desde arriba
+    let p = clamp(camPitch + camPitchAuto, CAM_PITCH_MIN, CAM_PITCH_MAX);
+    let allowed = clipDistance(camTarget, backDir(camYaw, p, _back), wantDist);
+    let wantAuto = 0;
+    if (!flyingCam && allowed < wantDist * 0.6) {
+      let best = clipDistance(camTarget, backDir(camYaw, clamp(camPitch, CAM_PITCH_MIN, CAM_PITCH_MAX), _back), wantDist), bestOff = 0;
+      for (const off of [0.3, 0.6]) {
+        const a = clipDistance(camTarget, backDir(camYaw, clamp(camPitch + off, CAM_PITCH_MIN, CAM_PITCH_MAX), _back), wantDist);
+        if (a > best + 0.8) { best = a; bestOff = off; }
+      }
+      wantAuto = bestOff;
+    } else if (!flyingCam && camPitchAuto > 0) {
+      // mantener mientras siga haciendo falta
+      const a0 = clipDistance(camTarget, backDir(camYaw, clamp(camPitch, CAM_PITCH_MIN, CAM_PITCH_MAX), _back), wantDist);
+      if (a0 < wantDist * 0.8) wantAuto = camPitchAuto;
+    }
+    camPitchAuto += (wantAuto - camPitchAuto) * damp(3, dt);
+    p = clamp(camPitch + camPitchAuto, CAM_PITCH_MIN, CAM_PITCH_MAX);
+    const back = backDir(camYaw, p, _back);
+    allowed = clipDistance(camTarget, back, wantDist);
+    // se acerca rápido (pero no en un cuadro) y se aleja suave
+    if (allowed < camDist) camDist = Math.max(allowed, camDist + (allowed - camDist) * damp(10, dt));
+    else camDist += (Math.min(wantDist, allowed) - camDist) * damp(2.5, dt);
     camPos.copy(camTarget).addScaledVector(back, camDist);
-    const floor = Math.max(ground(camPos.x, camPos.z), isBlk(camPos.x, camPos.z) ? surface(camPos.x, camPos.z) : -Infinity) + 0.3;
+    // piso: solo el terreno (y el techo únicamente si la nena está parada arriba de ese techo)
+    let floor = ground(camPos.x, camPos.z) + 0.25;
+    if (isBlk(camPos.x, camPos.z)) { const s = surface(camPos.x, camPos.z); if (camTarget.y > s) floor = Math.max(floor, s + 0.25); }
     if (camPos.y < floor) camPos.y = floor;
     camInit = true;
+
+    // muy cerca de la cabeza: ocultar a la nena para no ver "adentro"
+    if (mode === 'walk') girlHolder.visible = camDist > 0.7;
 
     cam.position.copy(camPos);
     cam.up.set(0, 1, 0);
     cam.lookAt(camTarget);
-    const wantRoll = mode === 'fly' ? -bank * 0.3 : 0;
+    const wantRoll = mode === 'fly' ? -bank * 0.06 : 0;
     camRoll += (wantRoll - camRoll) * damp(3, dt);
     cam.rotateZ(camRoll);
 
-    const wantFov = BASE_FOV + (mode === 'fly' ? 22 * clamp((flySpeed - 15) / 30, 0, 1) : 3 * clamp(spd / RUN_SPEED, 0, 1));
+    const wantFov = BASE_FOV + (flyingCam ? MAX_FOV_ADD * clamp((Math.min(spd, 50) - 15) / 30, 0, 1) : 3 * clamp(spd / RUN_SPEED, 0, 1));
     fov += (wantFov - fov) * damp(2.5, dt);
     if (Math.abs(cam.fov - fov) > 0.01) { cam.fov = fov; cam.updateProjectionMatrix(); }
+  }
+
+  function updateEdge(dt: number) {
+    const d = [pos.x - B.minX, B.maxX - pos.x, pos.z - B.minZ, B.maxZ - pos.z];
+    let i = 0; for (let k = 1; k < 4; k++) if (d[k] < d[i]) i = k;
+    const ex = i === 0 ? B.minX : i === 1 ? B.maxX : clamp(pos.x, B.minX, B.maxX);
+    const ez = i === 2 ? B.minZ : i === 3 ? B.maxZ : clamp(pos.z, B.minZ, B.maxZ);
+    const nx = i === 0 ? 1 : i === 1 ? -1 : 0, nz = i === 2 ? 1 : i === 3 ? -1 : 0;
+    curtain.update(dt, pos.x, pos.y, pos.z, ex, ez, nx, nz, d[i], ground(ex, ez));
   }
 
   const api: PlayerApi = {
@@ -460,10 +640,13 @@ export function createPlayer(): PlayerApi {
       girlHolder.name = 'player-girl';
       eagle = await loadEagle(shadows);
       eagleHolder.add(eagle.root);
+      c.scene.add(halo);
       eagleHolder.name = 'player-eagle';
       eagleHolder.visible = false;
       c.scene.add(girlHolder, eagleHolder);
       fx = new TransformFx(c.scene);
+      trail = new SparkTrail(c.scene);
+      curtain = new EdgeCurtain(c.scene);
       try { audio = new PlayerAudio(); } catch { audio = null; }
       pickStart();
       girlHolder.position.copy(pos);
@@ -472,42 +655,51 @@ export function createPlayer(): PlayerApi {
       updateCamera(1);
     },
 
-    update(dt: number) {
+    update(dtIn: number) {
       if (!ctx || !rig) return;
-      dt = clamp(dt, 0, 0.1);
+      const dt = Number.isFinite(dtIn) ? clamp(dtIn, 0, 0.1) : 0;
       const inp = ctx.input;
       // mirar 360°: se consume el delta
-      const ldx = inp.look.dx, ldy = inp.look.dy;
+      const ldx = num(inp.look.dx), ldy = num(inp.look.dy);
       inp.look.dx = 0; inp.look.dy = 0;
       if (ldx !== 0 || ldy !== 0) {
         camYaw = wrap(camYaw + ldx);
         camPitch = clamp(camPitch + ldy, CAM_PITCH_MIN, CAM_PITCH_MAX);
         lookIdle = 0;
       } else lookIdle += dt;
-      // transformación (pulso)
+      // transformación (pulso). Durante la bajada o la transformación, un toque extra se ignora.
       if (inp.transform) {
         inp.transform = false;
         if (mode === 'walk') startToFly();
-        else if (mode === 'fly') {
-          if (pos.y - surface(pos.x, pos.z) < 2.5) startToWalk();
-          else landing = !landing; // otro toque durante el descenso lo cancela
-        }
+        else if (mode === 'fly' && !land) startLanding();
       }
       if (mode === 'walk') updateWalk(dt);
-      else if (mode === 'fly') updateFly(dt);
+      else if (mode === 'fly') { if (land) updateLanding(dt); else updateFly(dt); }
       if (mode === 'transforming') {
         updateTransform(dt);
         girlHolder.position.copy(pos);
         eagleHolder.position.copy(pos);
         rig.update(dt);
       }
+      trail.update(dt, pos, land ? 240 : 0);
+      const hm = halo.material as THREE.SpriteMaterial;
+      hm.opacity += ((land ? 0.85 : 0) - hm.opacity) * damp(6, dt);
+      halo.visible = hm.opacity > 0.02;
+      if (halo.visible) { halo.position.copy(pos); halo.scale.setScalar(3.5 + Math.sin(performance.now() * 0.008) * 0.4); }
       fx.update(dt, _focus.copy(pos).setY(pos.y + 0.6));
+      updateEdge(dt);
       updateCamera(dt);
     },
   };
+  // solo para pruebas automáticas del harness (no forma parte del contrato)
+  (api as unknown as { __debugSet: (o: { heading?: number; speed?: number; pitch?: number }) => void }).__debugSet = (o) => {
+    if (o.heading !== undefined) { heading = o.heading; facing = o.heading; }
+    if (o.speed !== undefined) flySpeed = o.speed;
+    if (o.pitch !== undefined) pitch = o.pitch;
+  };
   // diagnóstico (no forma parte del contrato)
   Object.defineProperty(api, 'debug', {
-    get: () => ({ landing, pitch, bank, camYaw, camPitch, camDist, grounded, anim: curAnim, fov }),
+    get: () => ({ landing: !!land, pitch, bank, camYaw, camPitch, camDist, camPitchAuto, grounded, anim: curAnim, fov, camPos: camPos.toArray(), girlVisible: girlHolder.visible }),
   });
   return api;
 }

@@ -134,3 +134,96 @@ export class TransformFx {
     }
   }
 }
+
+/** Estela de chispas mágicas (descenso en "paracaídas mágico"). Aditiva: el color se apaga a negro = invisible. */
+export class SparkTrail {
+  private pts: THREE.Points;
+  private life: Float32Array;
+  private vel: Float32Array;
+  private next = 0;
+  private readonly N = 160;
+  private acc = 0;
+  private alive = 0;
+  constructor(scene: THREE.Scene) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(this.N * 3), 3));
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(this.N * 3), 3));
+    this.pts = new THREE.Points(g, new THREE.PointsMaterial({ size: 0.45, map: glowTex(), vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }));
+    this.pts.frustumCulled = false;
+    this.pts.visible = false;
+    this.life = new Float32Array(this.N);
+    this.vel = new Float32Array(this.N * 3);
+    scene.add(this.pts);
+  }
+  /** rate = chispas por segundo (0 = no emitir) */
+  update(dt: number, at: THREE.Vector3, rate: number) {
+    const p = this.pts.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const c = this.pts.geometry.getAttribute('color') as THREE.BufferAttribute;
+    this.acc += rate * dt;
+    while (this.acc >= 1) {
+      this.acc -= 1;
+      const i = this.next; this.next = (this.next + 1) % this.N;
+      const a = Math.random() * Math.PI * 2, r = 0.4 + Math.random() * 1.2;
+      p.setXYZ(i, at.x + Math.cos(a) * r, at.y + (Math.random() - 0.5) * 0.6, at.z + Math.sin(a) * r);
+      this.vel.set([Math.cos(a) * 0.6, 0.4 + Math.random() * 0.6, Math.sin(a) * 0.6], i * 3);
+      this.life[i] = 1;
+    }
+    this.alive = 0;
+    for (let i = 0; i < this.N; i++) {
+      if (this.life[i] <= 0) { c.setXYZ(i, 0, 0, 0); continue; }
+      this.alive++;
+      this.life[i] -= dt / 1.2;
+      const l = Math.max(0, this.life[i]);
+      p.setXYZ(i, p.getX(i) + this.vel[i * 3] * dt, p.getY(i) + this.vel[i * 3 + 1] * dt, p.getZ(i) + this.vel[i * 3 + 2] * dt);
+      // dorado -> rosado, apagándose
+      c.setXYZ(i, l * 1.0, l * (0.75 + 0.15 * l), l * (0.45 + 0.4 * (1 - l)));
+    }
+    p.needsUpdate = true; c.needsUpdate = true;
+    this.pts.visible = this.alive > 0;
+  }
+}
+
+/** Cortina mágica brillante en el borde del mapa: aviso visual amable. */
+export class EdgeCurtain {
+  private mesh: THREE.Mesh;
+  private t = 0;
+  constructor(scene: THREE.Scene) {
+    const tex = canvasTex(64, (g, s) => {
+      const gr = g.createLinearGradient(0, 0, 0, s);
+      gr.addColorStop(0, 'rgba(255,180,230,0)');
+      gr.addColorStop(0.5, 'rgba(255,230,160,0.55)');
+      gr.addColorStop(1, 'rgba(180,220,255,0.9)');
+      g.fillStyle = gr; g.fillRect(0, 0, s, s);
+      for (let i = 0; i < 40; i++) { g.fillStyle = 'rgba(255,255,255,0.9)'; g.fillRect(Math.random() * s, Math.random() * s, 1.5, 1.5); }
+    });
+    tex.wrapS = THREE.RepeatWrapping;
+    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: tex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, opacity: 0 }));
+    this.mesh.visible = false;
+    scene.add(this.mesh);
+  }
+  /** edge: punto del borde más cercano y normal hacia adentro; dist = distancia al borde */
+  update(dt: number, px: number, py: number, pz: number, ex: number, ez: number, nx: number, nz: number, dist: number, groundY: number) {
+    this.t += dt;
+    const o = Math.max(0, 1 - dist / 25);
+    this.mesh.visible = o > 0.01;
+    if (!this.mesh.visible) return;
+    const h = Math.max(12, py - groundY + 15);
+    this.mesh.scale.set(60, h, 1);
+    this.mesh.position.set(ex, groundY + h / 2 - 1, ez);
+    // tangente al borde, la cara mirando hacia adentro
+    this.mesh.rotation.set(0, Math.atan2(nx, nz), 0);
+    void px; void pz;
+    const m = this.mesh.material as THREE.MeshBasicMaterial;
+    m.opacity = o * (0.75 + 0.25 * Math.sin(this.t * 3));
+    (m.map as THREE.Texture).offset.x = this.t * 0.05;
+    (m.map as THREE.Texture).repeat.x = 4;
+  }
+}
+
+/** Halo mágico suave (se pega al águila mientras baja en "paracaídas") */
+export function glowSprite(color = '#ffe6a0'): THREE.Sprite {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex(), color, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0 }));
+  s.scale.setScalar(4);
+  s.visible = false;
+  return s;
+}
