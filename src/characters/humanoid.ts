@@ -17,6 +17,8 @@ export interface HumanoidRigEx extends HumanoidRig {
   lookUp: number;
   /** punto del mundo al que gira la cabeza (suave, con límite); null = mirar al frente */
   lookAt: THREE.Vector3 | null;
+  /** 0..1: saludar con la mano derecha encima de cualquier animación (p.ej. mientras camina o corre hacia ella) */
+  waveArm: number;
   /** altura de la coronilla en metros (para globitos/etiquetas) */
   readonly topY: number;
   readonly look: Look;
@@ -589,7 +591,7 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
   let speed = -1; // m/s real; -1 = velocidad típica
   let phase = Math.random() * Math.PI * 2;
   let t = Math.random() * 10;
-  let lookUpW = 0;
+  let lookUpW = 0, waveArmW = 0;
   let lookW = 0, lookYaw = 0, lookPitch = 0;
   const tmpV = new THREE.Vector3();
   bHead.rotation.order = 'YXZ'; bNeck.rotation.order = 'YXZ'; bChest.rotation.order = 'YXZ';
@@ -680,6 +682,13 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
       addPose(acc, poseOf(s), w[s]);
     }
     if (total > 0) scalePose(acc, 1 / total);
+    // saludo con la mano encima de la animación (brazo derecho al costado, la mano se mueve)
+    const wa = waveArmW * (1 - w.wave);
+    if (wa > 0.002) {
+      const sw = Math.sin(t * 9);
+      acc.uaZ[1] += (2.35 - acc.uaZ[1]) * wa; acc.uaX[1] += (0.25 - acc.uaX[1]) * wa;
+      acc.faZ[1] += (0.32 + 0.3 * sw - acc.faZ[1]) * wa; acc.faX[1] += (0 - acc.faX[1]) * wa;
+    }
     const lu = lookUpW;
     // mirar a un punto: la cabeza gira más que el cuello y el pecho (tapa los giros del idle)
     const la = lookW, ly = lookYaw * la, lp = lookPitch * la;
@@ -706,6 +715,7 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
     get topY() { return topY; },
     lookUp: 0,
     lookAt: null,
+    waveArm: 0,
     setAnim(a: HumanoidAnim) { anim = a; },
     setSpeed(v: number) { speed = Math.max(0, v); },
     update(dt: number) {
@@ -718,6 +728,7 @@ export async function buildFromLook(look: Look, opts: { shadows?: boolean; seed?
         phase += Math.PI * 2 * gait(v, run).f * dt;
       }
       lookUpW += (THREE.MathUtils.clamp(rig.lookUp, 0, 1) - lookUpW) * Math.min(1, dt * 4);
+      waveArmW += (THREE.MathUtils.clamp(rig.waveArm, 0, 1) - waveArmW) * Math.min(1, dt * 5);
       // seguir con la cabeza el punto lookAt (si está muy atrás, no se tuerce: vuelve al frente)
       let wantW = 0;
       if (rig.lookAt) {

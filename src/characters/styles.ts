@@ -98,22 +98,27 @@ export interface Lines {
   running: Line[];
   /** cuando es águila y vuela por arriba */
   eagle: Line[];
+  /** cuando no hay lugar a la vista junto a ella (contra una pared): la llama desde lo abierto */
+  call?: Line[];
 }
 export const LINES: Record<string, Lines> = {
   tom: {
     greet: [{ e: '👋', t: '¡Hola, hija!' }, { e: '❤️', t: '¡Te quiero!' }, { e: '🤗', t: '¡Un abrazo!' }, { e: '🍦', t: '¿Helado?' }, { e: '✋', t: '¡Chocá los cinco!' }],
     running: [{ e: '🏃‍♀️', t: '¡Qué rápida!' }, { e: '⚡', t: '¡Sos un rayo!' }],
     eagle: [{ e: '🦅', t: '¡Mi hija vuela!' }, { e: '👀', t: '¡Te veo, Almen!' }, { e: '😍', t: '¡Qué linda águila!' }, { e: '👋', t: '¡Hola, águila!' }],
+    call: [{ e: '🙋', t: '¡Almen, acá!' }, { e: '👋', t: '¡Acá está papá!' }],
   },
   giuli: {
     greet: [{ e: '👋', t: '¡Hola, mi amor!' }, { e: '❤️', t: '¡Te quiero!' }, { e: '😘', t: '¡Muack!' }, { e: '🤗', t: '¡Vení, abrazo!' }],
     running: [{ e: '🏃‍♀️', t: '¡Qué rápida!' }, { e: '😄', t: '¡Cuidado, mi amor!' }],
     eagle: [{ e: '🦅', t: '¡Qué alto!' }, { e: '😮', t: '¡Wow, cómo volás!' }, { e: '❤️', t: '¡Mi águila!' }, { e: '👀', t: '¡Te veo, Almen!' }],
+    call: [{ e: '🙋', t: '¡Almen, acá!' }, { e: '👋', t: '¡Acá está mamá!' }],
   },
   barbara: {
     greet: [{ e: '👋', t: '¡Hola, Almendrita!' }, { e: '❤️', t: '¡Te quiero!' }, { e: '🌸', t: '¡Qué linda!' }, { e: '🍪', t: '¿Galletitas?' }],
     running: [{ e: '🏃‍♀️', t: '¡Qué rápida!' }, { e: '👏', t: '¡Bravo!' }],
     eagle: [{ e: '😍', t: '¡Qué linda águila!' }, { e: '☁️', t: '¡Qué alto!' }, { e: '👋', t: '¡Hola, águila!' }, { e: '👀', t: '¡Te veo, Almen!' }],
+    call: [{ e: '🙋', t: '¡Almen, acá!' }, { e: '👋', t: '¡Acá estoy!' }],
   },
 };
 export const DEFAULT_LINES: Lines = {
@@ -125,21 +130,24 @@ export const DEFAULT_LINES: Lines = {
 // ---------------------------------------------------------------- frases dichas en voz alta (ctx.say)
 // Ella no lee: cuando un familiar la saluda, la frase se dice en voz alta. Cortas, cariñosas, con su nombre,
 // y quien habla se presenta (la voz es la misma para todos).
-export interface Spoken { greet: string[]; eagle: string[] }
+export interface Spoken { greet: string[]; eagle: string[]; call?: string[] }
 export const SPOKEN: Record<string, Spoken> = {
   tom: {
     greet: ['¡Hola, Almen! ¡Soy papá!', '¡Te quiero, Almendrita! Un beso de papá.', '¡Hola, hija! ¡Un abrazo de papá!'],
     eagle: ['¡Almen, qué alto estás! Te ve papá.', '¡Hola, águila Almendrita! Soy papá.', '¡Qué linda águila! Te veo, Almen.'],
+    call: ['¡Almen, acá! ¡Soy papá!', '¡Acá está papá, Almen! Vení.'],
   },
   giuli: {
     greet: ['¡Hola, Almen! ¡Soy mamá!', '¡Te quiero, Almendrita! Un beso de mamá.', '¡Hola, mi amor! ¡Un abrazo de mamá!'],
     eagle: ['¡Almen, qué alto estás! Te ve mamá.', '¡Hola, águila Almendrita! Soy mamá.', '¡Qué águila tan linda, mi amor!'],
+    call: ['¡Almen, acá! ¡Soy mamá!', '¡Acá está mamá, mi amor! Vení.'],
   },
   barbara: {
     greet: ['¡Hola, Almen! ¡Soy Barbara!', '¡Te quiero, Almendrita!', '¡Qué linda estás, Almen! Soy Barbara.'],
     eagle: ['¡Hola, águila Almendrita! Soy Barbara.', '¡Qué linda águila!', '¡Te veo, Almen!'],
+    call: ['¡Almen, acá! ¡Soy Barbara!', '¡Acá estoy, Almen! Soy Barbara.'],
   },
 };
 export function spokenFor(id: string, label: string): Spoken {
-  return SPOKEN[id] ?? { greet: [`¡Hola, Almen! ¡Soy ${label}!`, '¡Te quiero, Almendrita!'], eagle: ['¡Hola, águila Almendrita!'] };
+  return SPOKEN[id] ?? { greet: [`¡Hola, Almen! ¡Soy ${label}!`, '¡Te quiero, Almendrita!'], eagle: ['¡Hola, águila Almendrita!'], call: [`¡Almen, acá! ¡Soy ${label}!`] };
 }
