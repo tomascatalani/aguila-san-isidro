@@ -36,7 +36,9 @@ export class SatelliteTerrain {
   private frame = 0;
   private lastFocus = new THREE.Vector3(1e9, 0, 0);
   private loader = new THREE.ImageBitmapLoader();
-  private baseColor = new THREE.Color('#6f7a55');
+  private baseColor = new THREE.Color('#86a45c');
+  /** A baja altura, las teselas cercanas se pintan de pasto liso (el satélite de cerca son manchas). */
+  plainRadius = 0;
   private rootZ = 12;
   enabled = true;
 
@@ -61,7 +63,7 @@ export class SatelliteTerrain {
   }
 
   private pump() {
-    const MAX = 12;
+    const MAX = 6;
     if (this.inflight >= MAX || !this.queue.length) return;
     this.queue.sort((a, b) => a.pri - b.pri);
     while (this.inflight < MAX && this.queue.length) {
@@ -175,18 +177,21 @@ export class SatelliteTerrain {
     // texturas: la propia o la del ancestro más cercano cargado (con UV recortado)
     for (const node of this.nodes.values()) {
       const d = this.leafDist.get(node.key) ?? 1e6;
+      if (this.plainRadius > 0 && node.z >= 17 && d < this.plainRadius) { this.fallbackOrBase(node, true, true); continue; }
       const own = this.requestTex(node.z, node.x, node.y, node.z < 15 ? -1 : d);
       if (own.tex) { this.setTex(node, node.key, own.tex, 0, 0, 1); continue; }
       if (own.failed) { this.fallbackOrBase(node, true); continue; }
       this.fallbackOrBase(node, false);
     }
+    // cola acotada: solo las más prioritarias
+    if (this.queue.length > 120) { this.queue.sort((a, b) => a.pri - b.pri); this.queue.length = 120; }
     this.pump();
     if (this.frame % 120 === 0) this.evict();
   }
   private leafDist = new Map<string, number>();
 
-  private fallbackOrBase(node: TileNode, ownFailed: boolean) {
-    for (let up = 1; up <= node.z - this.rootZ + 3; up++) {
+  private fallbackOrBase(node: TileNode, ownFailed: boolean, plain = false) {
+    for (let up = 1; !plain && up <= node.z - this.rootZ + 3; up++) {
       const z = node.z - up; if (z < 1) break;
       const px = node.x >> up, py = node.y >> up;
       const key = this.texKey(z, px, py);

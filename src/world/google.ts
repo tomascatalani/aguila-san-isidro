@@ -16,9 +16,6 @@ export class GoogleTiles {
   readonly root = new THREE.Group();
   readonly tiles: TilesRenderer;
   private ray = new THREE.Raycaster();
-  private cache = new Map<number, number>();
-  private dirty = false;
-  private lastClear = 0;
   loadedModels = 0;
   errors = 0;
   aligned = false;
@@ -41,16 +38,19 @@ export class GoogleTiles {
     tiles.lruCache.maxSize = quality === 'high' ? 1600 : 700;
     tiles.lruCache.maxBytesSize = (quality === 'high' ? 700 : 300) * 2 ** 20;
     tiles.lruCache.minBytesSize = (quality === 'high' ? 450 : 200) * 2 ** 20;
+    // concurrencia acotada (evita 429 de Google)
+    tiles.downloadQueue.maxJobs = quality === 'high' ? 6 : 4;
+    tiles.parseQueue.maxJobs = 1;
     tiles.setCamera(camera);
     tiles.setResolutionFromRenderer(camera, renderer);
     tiles.addEventListener('load-model', (e: { scene?: THREE.Object3D }) => {
-      this.loadedModels++; this.dirty = true;
+      this.loadedModels++;
       e.scene?.traverse((o) => {
         const m = (o as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined;
         if (m && m.map) { m.map.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy()); }
+        if (m) m.toneMapped = false; // foto real: sin tone mapping (brillo natural, parecido al modo OSM)
       });
     });
-    tiles.addEventListener('dispose-model', () => { this.dirty = true; });
     tiles.addEventListener('load-error', (e: { error?: unknown }) => { this.errors++; console.warn('3D Tiles: error de carga', e.error); });
     this.tiles = tiles;
     this.root.add(tiles.group);
@@ -72,44 +72,29 @@ export class GoogleTiles {
     return hit ? hit.point.y : null;
   }
 
-  /** Igual que raycastDown pero cacheado en celdas de 1.5 m (se invalida cuando cambian las teselas). */
-  surface(x: number, z: number): number | null {
-    const ix = Math.floor(x / 1.5), iz = Math.floor(z / 1.5);
-    const k = (ix + 20000) * 40000 + (iz + 20000);
-    const c = this.cache.get(k);
-    if (c !== undefined) return Number.isNaN(c) ? null : c;
-    if (this.cache.size > 60000) this.cache.clear();
-    const h = this.raycastDown((ix + 0.5) * 1.5, (iz + 0.5) * 1.5);
-    this.cache.set(k, h === null ? NaN : h);
-    return h;
-  }
-
-  /** Corrige la altura vertical para que el suelo de las teselas coincida con el terreno horneado. */
-  tryAlign(samples: { x: number; z: number; ground: number }[]) {
+  /**
+   * Alineación vertical ÚNICA contra el terreno horneado (calles cerca de la cámara). Se acota a ±8 m:
+   * la altura base ya usa la ondulación del geoide medida, así que esto solo corrige el residuo. Luego queda congelada.
+   */
+  alignOnce(samples: { x: number; z: number; ground: number }[]) {
     const diffs: number[] = [];
     for (const s of samples) { const h = this.raycastDown(s.x, s.z); if (h !== null) diffs.push(h - s.ground); }
-    if (diffs.length < Math.max(4, samples.length * 0.6)) return false;
-    diffs.sort((a, b) => a - b);
-    // las calles pueden tener árboles encima: usamos el cuartil inferior
-    const d = diffs[Math.floor(diffs.length * 0.25)];
-    // teselas gruesas (todavía sin refinar) dan alturas absurdas: esperamos a tener detalle
-    const spread = diffs[Math.floor(diffs.length * 0.5)] - diffs[0];
-    if (Math.abs(d) > 60 || spread > 12) { console.debug(`3D Tiles: alineación pendiente (d=${d.toFixed(1)}, dispersión=${spread.toFixed(1)}, n=${diffs.length})`); return false; }
-    if (this.aligned && Math.abs(d) < 0.3) return true;
+    let d = 0;
+    if (diffs.length >= 8) {
+      diffs.sort((a, b) => a - b);
+      const q1 = diffs[Math.floor(diffs.length * 0.25)], med = diffs[Math.floor(diffs.length * 0.5)];
+      if (med - diffs[0] < 6 && Math.abs(q1) <= 8) d = q1;
+    }
     this.root.position.y -= d;
     this.root.updateMatrixWorld(true);
-    this.cache.clear();
     this.aligned = true;
-    console.info(`3D Tiles alineadas: corrección vertical ${(-d).toFixed(1)} m (${diffs.length} muestras)`);
-    return true;
+    console.info(`3D Tiles: corrección vertical fija ${(-d).toFixed(1)} m (${diffs.length} muestras)`);
   }
 
   update(dt: number) {
     this.camera.updateMatrixWorld();
     this.tiles.setResolutionFromRenderer(this.camera, this.renderer);
     this.tiles.update();
-    this.lastClear += dt;
-    if (this.dirty && this.lastClear > 0.5) { this.cache.clear(); this.dirty = false; this.lastClear = 0; }
     this.attrT -= dt;
     if (this.attrT <= 0) {
       this.attrT = 2;

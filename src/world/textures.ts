@@ -194,3 +194,15 @@ export function rosetteTexture(): THREE.CanvasTexture {
   g.setTransform(1, 0, 0, 1, 0, 0);
   return tex(c);
 }
+
+export function grassTexture(): THREE.CanvasTexture {
+  const W = 128; const [c, g] = canvas(W, W);
+  g.fillStyle = '#6e9a44'; g.fillRect(0, 0, W, W);
+  for (let i = 0; i < 2500; i++) {
+    const l = rnd();
+    g.fillStyle = l < 0.5 ? `rgba(60,100,35,${0.3 + rnd() * 0.4})` : `rgba(150,190,90,${0.2 + rnd() * 0.3})`;
+    g.fillRect(rnd() * W, rnd() * W, 1, 2 + rnd() * 3);
+  }
+  noise(g, W, W, 12, 8);
+  return tex(c, true, 16);
+}

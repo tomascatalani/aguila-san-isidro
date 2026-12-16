@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { rosetteTexture } from './textures';
 
-export interface CathedralResult { group: THREE.Group; solids: { ring: number[]; top: number }[]; }
+export interface CathedralResult { group: THREE.Group; solids: { ring: number[]; top: number }[]; front: { x: number; z: number }; }
 
 /** Rectángulo de área mínima alineado a algún lado del polígono. */
 function minRect(ring: number[]) {
@@ -119,7 +119,8 @@ export function buildCathedral(ring: number[] | null, fallback: { x: number; z: 
     { ring: rect(-L / 2, L / 2 - towerW, -W / 2, W / 2), top: y0 + naveH + naveW * 0.5 },
     { ring: rect(fx - towerW / 2, fx + towerW / 2, -towerW / 2, towerW / 2), top: y0 + towerH + 8 },
   ];
-  return { group: g, solids };
+  const fr = toWorld(fx + towerW / 2 + 14, 0);
+  return { group: g, solids, front: { x: fr[0], z: fr[1] } };
 }
 
 /** Veleros y lanchas amarrados cerca del puerto (solo donde hay agua). */
@@ -149,4 +150,141 @@ export function buildBoats(cx: number, cz: number, waterY: number, isWater: (x: 
   }
   for (const im of [hulls, masts, sails]) { im.count = n; im.instanceMatrix.needsUpdate = true; im.computeBoundingSphere(); im.castShadow = true; g.add(im); }
   return g;
+}
+
+/** Plaza Mitre: bancos y faroles a lo largo de los senderos, canteros con flores y un monumento central. */
+export function buildPlazaFurniture(ring: number[], paths: { x: number; z: number }[][], ground: (x: number, z: number) => number, inRing: (x: number, z: number) => boolean, quality: 'low' | 'high'): THREE.Group {
+  const g = new THREE.Group(); g.name = 'plaza-mitre';
+  const benches: THREE.Matrix4[] = [], lamps: THREE.Matrix4[] = [];
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), Y = new THREE.Vector3(0, 1, 0), one = new THREE.Vector3(1, 1, 1);
+  for (const pts of paths) {
+    let acc = 0, nextB = 6, nextL = 3;
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const a = pts[i], b = pts[i + 1]; const L = Math.hypot(b.x - a.x, b.z - a.z); if (L < 0.5) continue;
+      const ux = (b.x - a.x) / L, uz = (b.z - a.z) / L;
+      for (let s = 0; s < L; s += 1) {
+        const x = a.x + ux * s, z = a.z + uz * s; acc += 1;
+        if (!inRing(x, z)) continue;
+        if (acc >= nextB) { nextB = acc + 14; for (const side of [1, -1]) { const bx = x - uz * 1.9 * side, bz = z + ux * 1.9 * side; q.setFromAxisAngle(Y, Math.atan2(ux, uz) + (side > 0 ? Math.PI / 2 : -Math.PI / 2)); benches.push(new THREE.Matrix4().compose(new THREE.Vector3(bx, ground(bx, bz) + 0.1, bz), q, one)); } }
+        if (acc >= nextL) { nextL = acc + 20; const lx = x + uz * 1.6, lz = z - ux * 1.6; lamps.push(new THREE.Matrix4().compose(new THREE.Vector3(lx, ground(lx, lz) + 0.1, lz), q.identity(), one)); }
+      }
+    }
+  }
+  // banco: asiento + respaldo de madera sobre patas de hierro (merge simple)
+  const wood = new THREE.MeshStandardMaterial({ color: '#8a5a32', roughness: 0.8 });
+  const iron = new THREE.MeshStandardMaterial({ color: '#2b2f2c', roughness: 0.5, metalness: 0.6 });
+  const seat = new THREE.BoxGeometry(1.6, 0.06, 0.45).translate(0, 0.45, 0);
+  const back = new THREE.BoxGeometry(1.6, 0.4, 0.05).translate(0, 0.72, -0.22);
+  const legs = new THREE.BoxGeometry(0.06, 0.45, 0.4).translate(-0.7, 0.22, 0);
+  const legs2 = legs.clone().translate(1.4, 0, 0);
+  const inst = (geo: THREE.BufferGeometry, mat: THREE.Material, list: THREE.Matrix4[]) => {
+    if (!list.length) return;
+    const im = new THREE.InstancedMesh(geo, mat, list.length); list.forEach((mm, i) => im.setMatrixAt(i, mm));
+    im.castShadow = quality === 'high'; im.computeBoundingSphere(); g.add(im);
+  };
+  inst(seat, wood, benches); inst(back, wood, benches); inst(legs, iron, benches); inst(legs2, iron, benches);
+  // farol: poste + globo
+  inst(new THREE.CylinderGeometry(0.06, 0.09, 3.6, 6).translate(0, 1.8, 0), iron, lamps);
+  inst(new THREE.SphereGeometry(0.22, 10, 8).translate(0, 3.75, 0), new THREE.MeshStandardMaterial({ color: '#fff6dc', emissive: '#fff0c0', emissiveIntensity: 0.4, roughness: 0.3 }), lamps);
+  // canteros con flores en puntos libres del pasto
+  let cx = 0, cz = 0; const n = ring.length / 2; for (let i = 0; i < n; i++) { cx += ring[i * 2]; cz += ring[i * 2 + 1]; } cx /= n; cz /= n;
+  const flowerCols = ['#e8425a', '#f5c330', '#f07ab0', '#ffffff', '#ff8a3d'];
+  let seed = 11; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const bedGeo = new THREE.CylinderGeometry(2.2, 2.3, 0.35, 20).translate(0, 0.17, 0);
+  const soil = new THREE.MeshStandardMaterial({ color: '#5a4030', roughness: 1 });
+  const flowerGeo = new THREE.IcosahedronGeometry(0.18, 0);
+  const flowers: { mm: THREE.Matrix4; c: THREE.Color }[] = [];
+  let beds = 0;
+  for (let t = 0; t < 200 && beds < 6; t++) {
+    const x = cx + (rnd() - 0.5) * 70, z = cz + (rnd() - 0.5) * 70;
+    if (!inRing(x, z) || paths.some((p) => p.some((pp) => Math.hypot(pp.x - x, pp.z - z) < 4))) continue;
+    const y = ground(x, z);
+    const bed = new THREE.Mesh(bedGeo, soil); bed.position.set(x, y, z); bed.receiveShadow = true; g.add(bed);
+    const col = new THREE.Color(flowerCols[beds % flowerCols.length]);
+    for (let k = 0; k < 45; k++) { const r = Math.sqrt(rnd()) * 2, a = rnd() * 6.283; flowers.push({ mm: new THREE.Matrix4().makeTranslation(x + Math.cos(a) * r, y + 0.42 + rnd() * 0.1, z + Math.sin(a) * r), c: col.clone().offsetHSL(0, 0, (rnd() - 0.5) * 0.15) }); }
+    beds++;
+  }
+  if (flowers.length) {
+    const im = new THREE.InstancedMesh(flowerGeo, new THREE.MeshStandardMaterial({ roughness: 0.7 }), flowers.length);
+    flowers.forEach((f, i) => { im.setMatrixAt(i, f.mm); im.setColorAt(i, f.c); });
+    im.computeBoundingSphere(); g.add(im);
+  }
+  // monumento central (pedestal + figura)
+  const stone = new THREE.MeshStandardMaterial({ color: '#cfc8bb', roughness: 0.9 });
+  const bronze = new THREE.MeshStandardMaterial({ color: '#5d6b55', roughness: 0.5, metalness: 0.6 });
+  const y0 = ground(cx, cz);
+  const ped = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.6, 2.2), stone); ped.position.set(cx, y0 + 1.3, cz); ped.castShadow = true; g.add(ped);
+  const base = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.5, 3.6), stone); base.position.set(cx, y0 + 0.25, cz); g.add(base);
+  const fig = new THREE.Mesh(new THREE.CapsuleGeometry(0.35, 1.2, 4, 8), bronze); fig.position.set(cx, y0 + 3.5, cz); fig.castShadow = true; g.add(fig);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.25, 10, 8), bronze); head.position.set(cx, y0 + 4.45, cz); g.add(head);
+  return g;
+}
+
+export const HOME_COLORS: Record<string, string> = { 'casa-barbara': '#ff6fb1', 'casa-tom': '#3fa8f5', 'casa-giuli': '#ffcc1f' };
+
+function homeIconTexture(color: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#ffffff'; g.beginPath(); g.arc(64, 64, 60, 0, 7); g.fill();
+  g.fillStyle = color; g.beginPath(); g.arc(64, 64, 52, 0, 7); g.fill();
+  // casita blanca
+  g.fillStyle = '#ffffff';
+  g.beginPath(); g.moveTo(64, 24); g.lineTo(102, 60); g.lineTo(26, 60); g.closePath(); g.fill();
+  g.fillRect(36, 58, 56, 42);
+  g.fillStyle = color; g.fillRect(56, 74, 16, 26);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+
+/**
+ * Casa de un personaje: casita de dos aguas del color propio, puerta y ventanas, banderín y un ícono flotante.
+ * (sx,sz) = punto en la vereda; (fx,fz) = dirección de la vereda hacia la casa.
+ */
+export function buildHome(sx: number, sz: number, fx: number, fz: number, color: string, ground: (x: number, z: number) => number) {
+  const g = new THREE.Group(); g.name = 'casa';
+  const W = 9, D = 10, H = 3.6;
+  const setback = 5;
+  const cx = sx + fx * (setback + D / 2), cz = sz + fz * (setback + D / 2);
+  const y0 = ground(cx, cz);
+  g.position.set(cx, y0, cz);
+  g.rotation.y = Math.atan2(fx, fz) + Math.PI; // +Z local = frente (mira a la calle)
+  const wall = new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
+  const white = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.6 });
+  const roofM = new THREE.MeshStandardMaterial({ color: '#c4452f', roughness: 0.7 });
+  const glass = new THREE.MeshStandardMaterial({ color: '#7fb4d8', roughness: 0.15, metalness: 0.2 });
+  const add = (geo: THREE.BufferGeometry, m: THREE.Material, x: number, y: number, z: number) => { const me = new THREE.Mesh(geo, m); me.position.set(x, y, z); me.castShadow = true; me.receiveShadow = true; g.add(me); return me; };
+  add(new THREE.BoxGeometry(W, H + 1, D), wall, 0, (H + 1) / 2 - 1, 0);
+  // techo a dos aguas (cumbrera paralela al frente)
+  const shape = new THREE.Shape([new THREE.Vector2(-D / 2 - 0.6, 0), new THREE.Vector2(D / 2 + 0.6, 0), new THREE.Vector2(0, 2.8)]);
+  const roof = new THREE.ExtrudeGeometry(shape, { depth: W + 1.0, bevelEnabled: false });
+  roof.rotateY(Math.PI / 2); roof.translate(-(W + 1.0) / 2, 0, 0);
+  add(roof, roofM, 0, H, 0);
+  // hastiales del color de la pared
+  const gable = new THREE.ShapeGeometry(new THREE.Shape([new THREE.Vector2(-D / 2, 0), new THREE.Vector2(D / 2, 0), new THREE.Vector2(0, 2.5)]));
+  for (const s of [-1, 1]) { const m = add(gable, wall, s * (W / 2 + 0.01), H, 0); m.rotation.y = s * Math.PI / 2; }
+  // frente: puerta, ventanas con marcos, escalón
+  add(new THREE.BoxGeometry(1.2, 2.2, 0.15), white, 0, 1.1, D / 2 + 0.05);
+  add(new THREE.BoxGeometry(1.0, 2.0, 0.1), new THREE.MeshStandardMaterial({ color: '#7a4a2a', roughness: 0.7 }), 0, 1.0, D / 2 + 0.12);
+  add(new THREE.BoxGeometry(2.0, 0.2, 1.0), white, 0, 0.1, D / 2 + 0.5);
+  for (const s of [-1, 1]) {
+    add(new THREE.BoxGeometry(1.7, 1.4, 0.12), white, s * 2.7, 1.9, D / 2 + 0.04);
+    add(new THREE.BoxGeometry(1.4, 1.1, 0.12), glass, s * 2.7, 1.9, D / 2 + 0.08);
+  }
+  // cerco bajo blanco y caminito
+  add(new THREE.BoxGeometry(W + 4, 0.7, 0.12), white, 0, 0.35, D / 2 + setback - 0.4).scale.set(1, 1, 1);
+  add(new THREE.BoxGeometry(1.2, 0.05, setback), new THREE.MeshStandardMaterial({ color: '#d8cdb8' }), 0, 0.05, D / 2 + setback / 2);
+  // mástil con banderín del color
+  const pole = add(new THREE.CylinderGeometry(0.06, 0.06, 7, 6), white, W / 2 + 1.2, 3.5, D / 2 + 2);
+  void pole;
+  const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.1), new THREE.MeshStandardMaterial({ color, side: THREE.DoubleSide, roughness: 0.8 }));
+  flag.position.set(W / 2 + 1.2 + 0.9, 6.4, D / 2 + 2); g.add(flag);
+  // ícono flotante (sprite, siempre visible de frente)
+  const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: homeIconTexture(color), depthWrite: false }));
+  icon.position.set(0, H + 6.5, 0); icon.scale.setScalar(4); g.add(icon);
+  g.updateMatrixWorld(true);
+  const corner = (a: number, b: number) => { const v = new THREE.Vector3(a, 0, b).applyMatrix4(g.matrixWorld); return [v.x, v.z]; };
+  const ring = [...corner(-W / 2, -D / 2), ...corner(W / 2, -D / 2), ...corner(W / 2, D / 2), ...corner(-W / 2, D / 2)];
+  return {
+    group: g, ring, top: y0 + H + 1.4, center: { x: cx, z: cz },
+    update(t: number) { icon.position.y = H + 6.5 + Math.sin(t * 2) * 0.4; flag.rotation.y = Math.sin(t * 3) * 0.25; },
+  };
 }
