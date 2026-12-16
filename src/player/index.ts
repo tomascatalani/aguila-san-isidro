@@ -95,7 +95,7 @@ export function createPlayer(): PlayerApi {
   let lastBaseFov = BASE_FOV;
   const tune = { flyDist: 2.7, flyPitch: 0.38 }; // cerca y un poco desde arriba: águila ≥20% del alto en celular apaisado
   const KB_TURN = 1.8; // rad/s: giro con A/D o flechas (la cámara acompaña)
-  let focusReq: { x: number; z: number; t: number; yaw: number; side: number; replan: number } | null = null;
+  let focusReq: { x: number; z: number; t: number; yaw: number; side: number; replan: number; npc: string | null; npcT: number } | null = null;
   let reframeT = 0; // tras volver a ser nena: encuadre normal de a pie en ~1 s
   const WALK_PITCH = 0.15;
   let ctrlYaw = 0, stickIdle = 1, followRamp = 0, camYawAuto = 0, whiskerT = 0, girlAlpha = 1;
@@ -184,6 +184,69 @@ export function createPlayer(): PlayerApi {
     }
     return true;
   }
+  /** sin nada sólido (setos, rejas, autos) a menos de clearR */
+  function spotClear(x: number, z: number, clearR: number) {
+    for (const rr of clearR > 1.6 ? [1.1, clearR] : [clearR]) {
+      const n = rr > 1.6 ? 8 : 6;
+      for (let j = 0; j < n; j++) { const b = (j / n) * TAU; if (isBlk(x + Math.cos(b) * rr, z + Math.sin(b) * rr)) return false; }
+    }
+    return true;
+  }
+  /** punto de calle/vereda libre y seco cerca de (cx,cz) (mejor que un jardín cerrado) */
+  function roadSpot(cx: number, cz: number, maxR: number): { x: number; z: number } | null {
+    let roads: { points: { x: number; z: number }[] }[] = [];
+    try { roads = W().roads ?? []; } catch { return null; }
+    const cands: { x: number; z: number; d: number }[] = [];
+    for (const r of roads) {
+      const pts = r.points;
+      if (!pts || pts.length < 2) continue;
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = pts[i], b = pts[i + 1];
+        const vx = b.x - a.x, vz = b.z - a.z, L2 = vx * vx + vz * vz;
+        if (!(L2 > 1e-6)) continue;
+        const u = clamp(((cx - a.x) * vx + (cz - a.z) * vz) / L2, 0, 1);
+        const px = a.x + vx * u, pz = a.z + vz * u;
+        const d = Math.hypot(px - cx, pz - cz);
+        if (d > maxR) continue;
+        const L = Math.sqrt(L2);
+        // el punto más cercano y algunos más a lo largo del tramo
+        for (let k = -3; k <= 3; k++) {
+          const uu = u + (k * 6) / L;
+          if (uu < 0 || uu > 1) continue;
+          const qx = a.x + vx * uu, qz = a.z + vz * uu;
+          const dd = Math.hypot(qx - cx, qz - cz);
+          if (dd <= maxR) cands.push({ x: qx, z: qz, d: dd });
+        }
+      }
+    }
+    cands.sort((p, q) => p.d - q.d);
+    let tested = 0;
+    for (const c of cands) {
+      if (tested++ > 120) break;
+      if (!inBounds(c.x, c.z, 6) || isBlk(c.x, c.z) || isWaterAt(c.x, c.z)) continue;
+      if (surface(c.x, c.z) - ground(c.x, c.z) > 0.3) continue; // bajo una copa: no
+      if (!dryRing(c.x, c.z) || !spotClear(c.x, c.z, 2.2)) continue;
+      return { x: c.x, z: c.z };
+    }
+    return null;
+  }
+  /** al aterrizar: el rumbo con mejor vista (cámara libre detrás, abierto y cuesta abajo adelante) */
+  function bestViewYaw(pref: number) {
+    const head = _fc2.set(pos.x, pos.y + GIRL_H * 0.9, pos.z);
+    const g0 = ground(pos.x, pos.z);
+    let best = pref, bs = -Infinity;
+    for (let k = 0; k < 8; k++) {
+      const yaw = wrap(pref + (k * TAU) / 8);
+      const clear = clipDistance(head, backDir(yaw, WALK_PITCH, _back), 3.3, g0);
+      const fx = Math.sin(yaw), fz = -Math.cos(yaw);
+      let open = 24;
+      for (const d of [3, 6, 10, 16, 24]) { const x = pos.x + fx * d, z = pos.z + fz * d; if (isBlk(x, z) && solid(x, z) > ground(x, z) + 0.5) { open = d; break; } }
+      const down = clamp(g0 - ground(pos.x + fx * 15, pos.z + fz * 15), -5, 5);
+      const sc = 3 * Math.min(1, clear / 3.3) + 0.08 * open + 0.15 * down - 0.25 * Math.abs(wrap(yaw - pref));
+      if (sc > bs) { bs = sc; best = yaw; }
+    }
+    return best;
+  }
   /** lugar libre en el suelo (calle/plaza) más cercano a (cx,cz) */
   function findFreeGround(cx: number, cz: number, maxR: number, clearR = 2.5, dry = false): { x: number; z: number } | null {
     for (let r = 0; r <= maxR; r += 3) {
@@ -195,9 +258,7 @@ export function createPlayer(): PlayerApi {
         if (isBlk(x, z)) continue;
         // seco: la superficie coincide con el suelo (en el río la superficie es el agua, por encima del lecho)
         if (dry && (surface(x, z) - ground(x, z) > 0.3 || isWaterAt(x, z) || !dryRing(x, z))) continue;
-        let ok = true;
-        for (let j = 0; j < 6 && ok; j++) { const b = (j / 6) * TAU; if (isBlk(x + Math.cos(b) * clearR, z + Math.sin(b) * clearR)) ok = false; }
-        if (ok) return { x, z };
+        if (spotClear(x, z, clearR)) return { x, z };
       }
     }
     return null;
@@ -254,7 +315,16 @@ export function createPlayer(): PlayerApi {
   /** ctx.focusOn: encuadrar suavemente un punto junto con la nena durante unos segundos */
   function focusOn(x: number, z: number, seconds = 3) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
-    focusReq = { x, z, t: clamp(num(seconds) || 3, 0.5, 15), yaw: camYaw, side: 0, replan: 0 };
+    const t = clamp(num(seconds) || 3, 0.5, 15);
+    // si el punto es un familiar (NPC), seguirlo mientras se mueve
+    let npc: string | null = null;
+    try {
+      let bd = 4;
+      for (const n of ctx.npcPositions?.() ?? []) { const d = Math.hypot(n.x - x, n.z - z); if (d < bd) { bd = d; npc = n.id; } }
+    } catch { /* */ }
+    if (focusReq) { // re-llamado (p.ej. la UI actualiza la posición): conservar el lado elegido
+      focusReq.x = x; focusReq.z = z; focusReq.t = Math.max(focusReq.t, t); focusReq.npc = npc ?? focusReq.npc; focusReq.replan = Math.min(focusReq.replan, 0.05);
+    } else focusReq = { x, z, t, yaw: camYaw, side: 0, replan: 0, npc, npcT: 0 };
   }
 
   // ---------- transformación ----------
@@ -275,6 +345,7 @@ export function createPlayer(): PlayerApi {
     transDir = 'toWalk';
     transT = 0;
     reframeT = 2.2;
+    if (support(pos.x, pos.z, pos.y) > pos.y - 3) heading = bestViewYaw(heading); // mirar hacia lo abierto
     land = null;
     fx.trigger(pos.clone());
     audio?.sparkle(false);
@@ -292,7 +363,7 @@ export function createPlayer(): PlayerApi {
     const ahead = clamp(h * 0.35, 4, 50);
     const cx = pos.x + fx_ * ahead, cz = pos.z + fz * ahead;
     // nunca al agua: primero un lugar seco; si no hay (muy raro), cualquier lugar libre más lejos
-    const free = findFreeGround(cx, cz, 90, 2.5, true) ?? findFreeGround(pos.x, pos.z, 240, 2.5, true) ?? findFreeGround(pos.x, pos.z, 150);
+    const free = roadSpot(cx, cz, 90) ?? findFreeGround(cx, cz, 90, 2.5, true) ?? roadSpot(pos.x, pos.z, 200) ?? findFreeGround(pos.x, pos.z, 240, 2.5, true) ?? findFreeGround(pos.x, pos.z, 150);
     // sin suelo libre cerca: aterrizar arriba del techo del punto actual
     const spot = free ?? { x: pos.x, z: pos.z };
     const ty = (free ? ground(spot.x, spot.z) : surface(spot.x, spot.z)) + 1.0;
@@ -577,7 +648,7 @@ export function createPlayer(): PlayerApi {
     // solo el botón Picada/Shift; Aletear/Espacio sube.
     let pt = -0.06; // planeo: pierde ~1 m/s
     const aglS = pos.y - here;
-    if (my > 0.05) pt = -0.05 * my * clamp((aglS - 30) / 25, 0, 1);
+    if (my > 0.05) pt = 0.01; // adelante: mantiene la altura (la velocidad la da el empuje)
     else if (my < -0.05) pt = 0.22 * -my;
     if (my > 0.05 && aglS < 30) pt = Math.max(pt, clamp((30 - aglS) / 40, 0, 0.25)); // se nivela sola
     if (flap) pt = Math.max(pt, 0.5);
@@ -640,11 +711,11 @@ export function createPlayer(): PlayerApi {
 
     // --- velocidad (energía arcade) ---
     let acc = -9.8 * Math.sin(pitch) * 0.9;
-    acc += (FLY_CRUISE - flySpeed) * 0.35;
+    if (!(my > 0.05) || inp.sprint) acc += (FLY_CRUISE - flySpeed) * 0.35;
     if (flap) acc += 9;
     else if (climbAssist > 0) acc += 9 * climbAssist; // sube aleteando solo, sin perder velocidad
     if (inp.sprint) acc += 4;
-    else if (my > 0.05) acc += (FLY_CRUISE + 7 * my - flySpeed) * 0.6 + 2 * my; // adelante: un poco más rápido
+    else if (my > 0.05) { const tv = 20 + 12 * my; acc += (tv - flySpeed) * (flySpeed < tv ? 1.4 * Math.min(1, my * 1.5) : 0.3) + 9.8 * Math.sin(pitch) * 0.9 * (pitch > 0 ? 1 : 0); } // adelante: de ~20 a ~32 m/s en ~2 s
     else if (my < -0.05) acc -= 2.5 * -my; // atrás: frenar
     flySpeed = clamp(flySpeed + acc * dt, FLY_MIN, FLY_MAX);
 
@@ -711,10 +782,10 @@ export function createPlayer(): PlayerApi {
   /** distancia libre desde target en dirección dir (puede acercarse hasta casi la cabeza) */
   function clipDistance(target: THREE.Vector3, dir: THREE.Vector3, dist: number, g0: number) {
     // pasos gruesos + refinamiento; el terreno se interpola entre los extremos (es suave)
-    const g1 = ground(target.x + dir.x * dist, target.z + dir.z * dist);
+    // terreno real a lo largo del rayo (barrancas y pendientes no son lineales)
     const hit = (d: number) => {
       const x = target.x + dir.x * d, y = target.y + dir.y * d, z = target.z + dir.z * d;
-      if (y < g0 + (g1 - g0) * (d / dist) + 0.25) return true;
+      if (y < (d < 0.2 ? g0 : ground(x, z)) + 0.25) return true;
       return isBlk(x, z) && y < solid(x, z) + 0.25;
     };
     const step = 0.45;
@@ -750,6 +821,7 @@ export function createPlayer(): PlayerApi {
   /** Elige el yaw de cámara para que la nena (al centro) y el punto (a ~30–40° del centro) se vean
    *  los dos: cámara a un costado-detrás de la nena; prueba ambos lados y prefiere el que tiene vista libre. */
   const _fc = new THREE.Vector3();
+  const _fc2 = new THREE.Vector3();
   function planFocus(fr: NonNullable<typeof focusReq>, flyingCam: boolean, dist: number, pitchW: number) {
     const cam = ctx.camera;
     const dx = fr.x - pos.x, dz = fr.z - pos.z, D = Math.hypot(dx, dz);
@@ -797,9 +869,19 @@ export function createPlayer(): PlayerApi {
       // encuadrar el punto pedido junto con la nena (cámara a un costado-detrás, punto a ~35° del centro)
       fr.t -= dt;
       const wantP = flyingCam ? 0.3 : 0.3; // a pie, un poco desde arriba: se ve por encima de bancos y autos
+      fr.npcT -= dt;
+      if (fr.npc && fr.npcT <= 0) {
+        fr.npcT = 0.1;
+        try { const n = ctx.npcPositions?.().find((q) => q.id === fr.npc); if (n && Number.isFinite(n.x) && Number.isFinite(n.z)) { fr.x = n.x; fr.z = n.z; } } catch { /* */ }
+      }
+      // ¿el punto está fuera de cuadro o lejos del centro? -> orbitar YA (≥120°/s)
+      const vAng = Math.abs(wrap(Math.atan2(fr.x - camPos.x, -(fr.z - camPos.z)) - camYaw));
+      const urgent = vAng > 0.78;
       fr.replan -= dt;
-      if (fr.replan <= 0) { fr.replan = 0.4; planFocus(fr, flyingCam, flyingCam ? 4 : 3.6, wantP); }
-      camYaw = wrap(camYaw + wrap(fr.yaw - camYaw) * damp(3, dt));
+      if (fr.replan <= 0) { fr.replan = urgent ? 0.1 : 0.25; planFocus(fr, flyingCam, flyingCam ? 4 : 3.6, wantP); }
+      const dy = wrap(fr.yaw - camYaw), ad = Math.abs(dy);
+      const stepY = Math.min(ad, Math.max(ad * damp(4, dt), (ad > 0.12 ? 2.3 : ad * 6) * dt));
+      camYaw = wrap(camYaw + Math.sign(dy) * stepY);
       camPitch += (wantP - camPitch) * damp(2, dt);
       camPitchAuto *= 1 - damp(3, dt);
       wantYawAuto = 0; reframeT = 0;
