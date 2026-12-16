@@ -103,17 +103,17 @@ export const LINES: Record<string, Lines> = {
   tom: {
     greet: [{ e: '👋', t: '¡Hola, hija!' }, { e: '❤️', t: '¡Te quiero!' }, { e: '🤗', t: '¡Un abrazo!' }, { e: '🍦', t: '¿Helado?' }, { e: '✋', t: '¡Chocá los cinco!' }],
     running: [{ e: '🏃‍♀️', t: '¡Qué rápida!' }, { e: '⚡', t: '¡Sos un rayo!' }],
-    eagle: [{ e: '🦅', t: '¡Mi hija vuela!' }, { e: '☁️', t: '¡Volá alto!' }, { e: '👋', t: '¡Chau, águila!' }],
+    eagle: [{ e: '🦅', t: '¡Mi hija vuela!' }, { e: '👀', t: '¡Te veo, Almen!' }, { e: '😍', t: '¡Qué linda águila!' }, { e: '👋', t: '¡Hola, águila!' }],
   },
   giuli: {
     greet: [{ e: '👋', t: '¡Hola, mi amor!' }, { e: '❤️', t: '¡Te quiero!' }, { e: '😘', t: '¡Muack!' }, { e: '🤗', t: '¡Vení, abrazo!' }],
     running: [{ e: '🏃‍♀️', t: '¡Qué rápida!' }, { e: '😄', t: '¡Cuidado, mi amor!' }],
-    eagle: [{ e: '🦅', t: '¡Qué alto!' }, { e: '😮', t: '¡Wow, volás!' }, { e: '❤️', t: '¡Mi águila!' }],
+    eagle: [{ e: '🦅', t: '¡Qué alto!' }, { e: '😮', t: '¡Wow, cómo volás!' }, { e: '❤️', t: '¡Mi águila!' }, { e: '👀', t: '¡Te veo, Almen!' }],
   },
   barbara: {
     greet: [{ e: '👋', t: '¡Hola, Almendrita!' }, { e: '❤️', t: '¡Te quiero!' }, { e: '🌸', t: '¡Qué linda!' }, { e: '🍪', t: '¿Galletitas?' }],
     running: [{ e: '🏃‍♀️', t: '¡Qué rápida!' }, { e: '👏', t: '¡Bravo!' }],
-    eagle: [{ e: '🦅', t: '¡Mirá qué águila!' }, { e: '☁️', t: '¡Qué alto!' }, { e: '👋', t: '¡Hola, águila!' }],
+    eagle: [{ e: '😍', t: '¡Qué linda águila!' }, { e: '☁️', t: '¡Qué alto!' }, { e: '👋', t: '¡Hola, águila!' }, { e: '👀', t: '¡Te veo, Almen!' }],
   },
 };
 export const DEFAULT_LINES: Lines = {
@@ -129,15 +129,15 @@ export interface Spoken { greet: string[]; eagle: string[] }
 export const SPOKEN: Record<string, Spoken> = {
   tom: {
     greet: ['¡Hola, Almen! ¡Soy papá!', '¡Te quiero, Almendrita! Un beso de papá.', '¡Hola, hija! ¡Un abrazo de papá!'],
-    eagle: ['¡Almen, qué alto volás! Te ve papá.', '¡Hola, águila Almendrita! Soy papá.'],
+    eagle: ['¡Almen, qué alto estás! Te ve papá.', '¡Hola, águila Almendrita! Soy papá.', '¡Qué linda águila! Te veo, Almen.'],
   },
   giuli: {
     greet: ['¡Hola, Almen! ¡Soy mamá!', '¡Te quiero, Almendrita! Un beso de mamá.', '¡Hola, mi amor! ¡Un abrazo de mamá!'],
-    eagle: ['¡Almen, qué alto volás! Te ve mamá.', '¡Hola, águila Almendrita! Soy mamá.'],
+    eagle: ['¡Almen, qué alto estás! Te ve mamá.', '¡Hola, águila Almendrita! Soy mamá.', '¡Qué águila tan linda, mi amor!'],
   },
   barbara: {
     greet: ['¡Hola, Almen! ¡Soy Barbara!', '¡Te quiero, Almendrita!', '¡Qué linda estás, Almen! Soy Barbara.'],
-    eagle: ['¡Hola, águila Almendrita! Soy Barbara.', '¡Volá alto, Almen!'],
+    eagle: ['¡Hola, águila Almendrita! Soy Barbara.', '¡Qué linda águila!', '¡Te veo, Almen!'],
   },
 };
 export function spokenFor(id: string, label: string): Spoken {
