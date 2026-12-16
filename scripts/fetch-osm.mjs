@@ -287,6 +287,12 @@ for (const a of areas) {
     fillRings([ring], BLD);
   }
 }
+// partes sueltas de la iglesia alrededor de la Catedral: el modelo procedural ya las incluye
+if (cathedral) {
+  const [ccx, ccz] = centroid(cathedral.ring);
+  const keep = buildings.filter((b) => { if (b.kind !== 'church') return true; const [x, z] = centroid(b.ring); return Math.hypot(x - ccx, z - ccz) > 38; });
+  buildings.length = 0; buildings.push(...keep);
+}
 console.log(`Edificios OSM: ${buildings.length}${cathedral ? ' (catedral encontrada)' : ''}`);
 
 // Rasterizar calles, vías y agua costera antes de rellenar

@@ -1,7 +1,7 @@
 // Hitos con modelo propio: Catedral de San Isidro (neogótica, aguja de ~68 m) y veleros en el puerto.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { rosetteTexture } from './textures';
+import { cathedralSlateTexture, cathedralStoneTexture, rosetteTexture, stainedGlassTexture } from './textures';
 
 export interface CathedralResult { group: THREE.Group; solids: { ring: number[]; top: number }[]; front: { x: number; z: number }; }
 
@@ -32,97 +32,223 @@ function minRect(ring: number[]) {
 
 export function buildCathedral(ring: number[] | null, fallback: { x: number; z: number }, towardX: number, towardZ: number,
   ground: (x: number, z: number) => number, quality: 'low' | 'high'): CathedralResult {
-  let r = ring && ring.length >= 8 ? minRect(ring) : { cx: fallback.x, cz: fallback.z, ux: 0, uz: -1, L: 62, W: 26, area: 0 };
-  if (r.L < 35) r = { ...r, L: 55 }; if (r.W < 16) r = { ...r, W: 22 };
+  let r = ring && ring.length >= 8 ? minRect(ring) : { cx: fallback.x, cz: fallback.z, ux: 0, uz: -1, L: 52, W: 30, area: 0 };
   // la fachada (torre) mira hacia la plaza
   if ((towardX - r.cx) * r.ux + (towardZ - r.cz) * r.uz < 0) r = { ...r, ux: -r.ux, uz: -r.uz };
-  const { cx, cz, L, W } = r;
+  const hi = quality === 'high';
+  const L = Math.max(46, Math.min(60, r.L)), TW = Math.max(26, Math.min(34, r.W));
   const g = new THREE.Group();
   g.name = 'catedral';
-  const y0 = ground(cx, cz);
-  g.position.set(cx, y0, cz);
+  const y0 = ground(r.cx, r.cz);
+  g.position.set(r.cx, y0, r.cz);
   g.rotation.y = Math.atan2(-r.uz, r.ux); // eje local +X = hacia la fachada
-  const stone = new THREE.MeshStandardMaterial({ color: '#d7b3a0', roughness: 0.85 });
-  const stone2 = new THREE.MeshStandardMaterial({ color: '#c99c86', roughness: 0.9 });
-  const slate = new THREE.MeshStandardMaterial({ color: '#4c5661', roughness: 0.55, metalness: 0.15 });
-  const glass = new THREE.MeshStandardMaterial({ color: '#25304a', roughness: 0.25, metalness: 0.3 });
+  // materiales (pocos: se fusionan por material)
+  const stoneTex = cathedralStoneTexture(), slateTex = cathedralSlateTexture(), glassTex = stainedGlassTexture();
+  glassTex.repeat.set(0.5, 0.5);
+  const stone = new THREE.MeshStandardMaterial({ map: stoneTex, roughness: 0.9 });
+  const trim = new THREE.MeshStandardMaterial({ map: stoneTex, color: '#f4ece4', roughness: 0.85 });
+  const recess = new THREE.MeshStandardMaterial({ map: stoneTex, color: '#8d7c74', roughness: 0.95 });
+  const slate = new THREE.MeshStandardMaterial({ map: slateTex, roughness: 0.55, metalness: 0.1 });
+  const tile = new THREE.MeshStandardMaterial({ color: '#a4583c', roughness: 0.8 });
+  const glass = new THREE.MeshStandardMaterial({ map: glassTex, emissive: '#ffffff', emissiveMap: glassTex, emissiveIntensity: 0.18, roughness: 0.2, metalness: 0.2 });
+  const louvre = new THREE.MeshStandardMaterial({ color: '#2b2624', roughness: 0.9 });
+  const wood = new THREE.MeshStandardMaterial({ color: '#4a2e20', roughness: 0.75 });
+  const gold = new THREE.MeshStandardMaterial({ color: '#d1ac55', metalness: 0.85, roughness: 0.3 });
+  const white = new THREE.MeshStandardMaterial({ color: '#f2efe8', roughness: 0.5 });
   const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, ry = 0) => {
     const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.y = ry; m.castShadow = true; m.receiveShadow = true; g.add(m); return m;
   };
-  const towerW = Math.min(11, W * 0.42);
-  const naveL = L - towerW * 0.5, naveW = W * 0.46, naveH = 21, aisleW = (W - naveW) / 2, aisleH = 12;
-  const nx0 = -L / 2 + W * 0.22; // deja lugar al ábside
-  const naveLen = L / 2 - towerW - nx0;
-  const naveCx = nx0 + naveLen / 2;
-  // nave central
-  add(new THREE.BoxGeometry(naveLen, naveH + 2, naveW), stone, naveCx, (naveH + 2) / 2 - 2, 0);
-  // techo a dos aguas empinado
-  const roofShape = new THREE.Shape([new THREE.Vector2(-naveW / 2 - 0.6, 0), new THREE.Vector2(naveW / 2 + 0.6, 0), new THREE.Vector2(0, naveW * 0.75)]);
-  const roof = new THREE.ExtrudeGeometry(roofShape, { depth: naveLen, bevelEnabled: false });
-  roof.rotateY(Math.PI / 2); roof.translate(nx0, 0, 0);
-  add(roof, slate, 0, naveH, 0);
-  // naves laterales con techo a un agua
+  const box = (sx: number, sy: number, sz: number, mat: THREE.Material, x: number, y: number, z: number) => add(new THREE.BoxGeometry(sx, sy, sz), mat, x, y, z);
+  const YB = -2.5; // los muros bajan por si el terreno cae (barranca)
+  // cuerpo con hastiales (pentágono extruido) + techo en "V" invertida que sobrevuela el hastial
+  const gabled = (len: number, span: number, wallH: number, rise: number, alongX: boolean, x: number, z: number, wallMat: THREE.Material, roofMat: THREE.Material, oh = 0.5) => {
+    const s = span / 2, k = rise / s;
+    const body = new THREE.ExtrudeGeometry(new THREE.Shape([new THREE.Vector2(-s, YB), new THREE.Vector2(s, YB), new THREE.Vector2(s, wallH), new THREE.Vector2(0, wallH + rise), new THREE.Vector2(-s, wallH)]), { depth: len, bevelEnabled: false });
+    const a = s + oh, R = a * k, d = 0.45;
+    const roof2 = new THREE.ExtrudeGeometry(new THREE.Shape([new THREE.Vector2(-a, 0), new THREE.Vector2(0, R), new THREE.Vector2(a, 0), new THREE.Vector2(a - d, 0), new THREE.Vector2(0, R - d * k), new THREE.Vector2(-a + d, 0)]), { depth: len + 0.8, bevelEnabled: false });
+    const yRoof = wallH - oh * k + d * k + 0.05;
+    if (alongX) {
+      body.rotateY(Math.PI / 2); body.translate(-len / 2, 0, 0);
+      roof2.rotateY(Math.PI / 2); roof2.translate(-(len + 0.8) / 2, yRoof, 0);
+    } else {
+      body.translate(0, 0, -len / 2);
+      roof2.translate(0, yRoof, -(len + 0.8) / 2);
+    }
+    add(body, wallMat, x, 0, z); add(roof2, roofMat, x, 0, z);
+  };
+  // ventana ojival (arco apuntado equilátero) con marco claro; mira hacia (nx, nz)
+  const archShape = (w: number, spring: number, y = 0) => {
+    const h = w / 2, pts = [new THREE.Vector2(-h, y), new THREE.Vector2(h, y), new THREE.Vector2(h, y + spring)];
+    for (let i = 1; i <= 5; i++) { const t = (i / 5) * Math.PI / 3; pts.push(new THREE.Vector2(-h + w * Math.cos(t), y + spring + w * Math.sin(t))); }
+    for (let i = 1; i < 5; i++) { const t = Math.PI - Math.PI / 3 + (i / 5) * Math.PI / 3; pts.push(new THREE.Vector2(h + w * Math.cos(t), y + spring + w * Math.sin(t))); }
+    return new THREE.Shape(pts);
+  };
+  const lancet = (x: number, y: number, z: number, nx: number, nz: number, w: number, spring: number, mat: THREE.Material = glass, frame = 0.22) => {
+    const ry = Math.atan2(nx, nz);
+    if (frame > 0) add(new THREE.ShapeGeometry(archShape(w + frame * 2, spring + frame * 0.6, -frame)), trim, x + nx * 0.06, y, z + nz * 0.06, ry);
+    add(new THREE.ShapeGeometry(archShape(w, spring)), mat, x + nx * 0.12, y, z + nz * 0.12, ry);
+  };
+  const pinnacle = (x: number, y: number, z: number, s: number) => {
+    if (!hi && s < 0.9) return;
+    add(new THREE.CylinderGeometry(s * 0.45, s * 0.5, s * 2.2, 4, 1), stone, x, y + s * 1.1, z, Math.PI / 4);
+    add(new THREE.ConeGeometry(s * 0.55, s * 4, 4), stone, x, y + s * 2.2 + s * 2, z, Math.PI / 4);
+  };
+  const triPrism = (span: number, rise: number, depth: number, mat: THREE.Material, x: number, y: number, z: number, ry: number) => {
+    const ge = new THREE.ExtrudeGeometry(new THREE.Shape([new THREE.Vector2(-span / 2, 0), new THREE.Vector2(span / 2, 0), new THREE.Vector2(0, rise)]), { depth, bevelEnabled: false });
+    ge.translate(0, 0, -depth / 2); add(ge, mat, x, y, z, ry);
+  };
+
+  // ---- planta (X local: fachada en +xF, ábside hacia -X) ----
+  const xF = L / 2 - 0.6;                     // plano de la fachada de la torre
+  const tw = 9.5, TH = 45;                     // torre: lado y altura del cuerpo (aguja hasta ~68 m)
+  const naveW = 10, naveH = 19, rise = 7.2;    // nave central
+  const aisleW = 5, aisleH = 9.5;              // naves laterales
+  const trW = 9, xT = -L / 2 + 5 + 6 + trW / 2; // crucero (transepto)
+  const xA = -L / 2 + 5;                       // centro del ábside
+  const k = rise / (naveW / 2);
+  // nave + presbiterio + crucero
+  const naveX0 = xT + trW / 2, naveX1 = xF - tw + 0.5;
+  gabled(naveX1 - naveX0, naveW, naveH, rise, true, (naveX0 + naveX1) / 2, 0, stone, slate);
+  gabled(xT - trW / 2 - xA + 0.3, naveW, naveH, rise, true, (xA + xT - trW / 2) / 2, 0, stone, slate);
+  gabled(TW, trW, naveH, trW / 2 * k, false, xT, 0, stone, slate);
+  // ábside poligonal (medio octógono) con techo cónico
+  const apse = new THREE.CylinderGeometry(naveW / 2, naveW / 2, naveH - YB - 1.5, 8, 1, false, 0, Math.PI);
+  add(apse, stone, xA, (naveH - 1.5 + YB) / 2, 0, Math.PI);
+  add(new THREE.ConeGeometry(naveW / 2 + 0.5, rise + 0.8, 8, 1, false, 0, Math.PI), slate, xA, naveH - 1.5 + (rise + 0.8) / 2, 0, Math.PI);
+  for (let i = 0; i < 4; i++) {
+    const phi = Math.PI / 2 + Math.PI / 8 + (i * Math.PI) / 4, ap = (naveW / 2) * Math.cos(Math.PI / 8);
+    const nx = Math.cos(phi), nz = Math.sin(phi);
+    lancet(xA + nx * ap, 5, nz * ap, nx, nz, 1.3, 6.5);
+  }
+  // naves laterales: un hastial transversal por tramo (techos de teja, como se ve en la foto satelital)
+  const ax0 = xT + trW / 2, ax1 = xF - 1.0, nb = Math.max(3, Math.round((ax1 - ax0) / 4.6)), bay = (ax1 - ax0) / nb;
   for (const s of [-1, 1]) {
-    add(new THREE.BoxGeometry(naveLen, aisleH + 2, aisleW), stone2, naveCx, aisleH / 2 - 1, s * (naveW / 2 + aisleW / 2));
-    const lean = new THREE.BoxGeometry(naveLen, 0.5, aisleW * 1.2);
-    const m = add(lean, slate, naveCx, aisleH + aisleW * 0.25, s * (naveW / 2 + aisleW / 2));
-    m.rotation.x = s * 0.45;
-    // contrafuertes y ventanas ojivales
-    for (let x = nx0 + 4; x < nx0 + naveLen - 2; x += 6) {
-      add(new THREE.BoxGeometry(1.2, aisleH + 1, 1.6), stone, x, (aisleH + 1) / 2 - 1, s * (W / 2 + 0.5));
-      add(new THREE.BoxGeometry(1.6, 5, 0.2), glass, x + 3, 6.5, s * (W / 2 + 0.05));
-      add(new THREE.BoxGeometry(1.4, 6, 0.2), glass, x + 3, aisleH + 4.5, s * (naveW / 2 + 0.05));
-      // arbotante
-      if (quality === 'high') { const fb = add(new THREE.BoxGeometry(0.8, 0.8, aisleW + 1), stone, x, aisleH + 4, s * (naveW / 2 + aisleW / 2)); fb.rotation.x = -s * 0.5; }
+    const zc = s * (naveW / 2 + aisleW / 2), zo = s * (naveW / 2 + aisleW);
+    for (let i = 0; i < nb; i++) {
+      const xc = ax0 + (i + 0.5) * bay;
+      gabled(aisleW, bay - 0.2, aisleH, 2.3, false, xc, zc, stone, tile, 0.25);
+      lancet(xc, 2.6, zo, 0, s, 1.5, 4.4);
+      // claraboya alta de la nave central, sobre el techo del tramo
+      lancet(xc, aisleH + 3.1, s * naveW / 2, 0, s, 1.25, 2.6);
+    }
+    // contrafuertes con pináculo entre tramos (y arbotantes en 'high')
+    for (let i = 0; i <= nb; i++) {
+      const xb = ax0 + i * bay;
+      box(0.9, aisleH + 1.6 - YB, 1.3, stone, xb, (aisleH + 1.6 + YB) / 2, zo + s * 0.55);
+      box(0.7, 2.5, 0.9, stone, xb, aisleH + 2.8, zo + s * 0.35);
+      pinnacle(xb, aisleH + 4.05, zo + s * 0.35, 0.6);
+      if (hi && i > 0 && i < nb) {
+        const fb = box(0.55, 0.7, aisleW + 0.4, stone, xb, aisleH + 4.6, s * (naveW / 2 + aisleW / 2));
+        fb.rotation.x = s * 0.62;
+      }
+    }
+    // frente de la nave lateral: portal secundario + ventana
+    const zf = s * (naveW / 2 + aisleW / 2 + 0.25);
+    lancet(ax1, 0, zf, 1, 0, 2.2, 2.6, recess, 0.3);
+    box(0.12, 2.9, 1.7, wood, ax1 + 0.18, 1.45, zf);
+    lancet(ax1, 5.3, zf, 1, 0, 1.3, 2.4);
+    pinnacle(ax1 + 0.3, aisleH + 0.2, s * (naveW / 2 + aisleW + 0.3), 0.8);
+  }
+  // presbiterio: ventanales altos
+  for (const s of [-1, 1]) for (let x = xA + 1.6; x < xT - trW / 2 - 1; x += 3.2) lancet(x, 6, s * naveW / 2, 0, s, 1.3, 7);
+  // brazos del crucero: rosetón, dos ventanales y contrafuertes en las esquinas
+  for (const s of [-1, 1]) {
+    const ze = s * TW / 2;
+    const ros = new THREE.Mesh(new THREE.CircleGeometry(2.5, 24), new THREE.MeshStandardMaterial({ map: rosetteTexture(), roughness: 0.4 }));
+    ros.position.set(xT, naveH - 2, ze + s * 0.12); ros.rotation.y = Math.atan2(0, s); g.add(ros);
+    add(new THREE.CircleGeometry(2.85, 24), trim, xT, naveH - 2, ze + s * 0.06, Math.atan2(0, s));
+    lancet(xT - 1.6, 3.5, ze, 0, s, 1.4, 7); lancet(xT + 1.6, 3.5, ze, 0, s, 1.4, 7);
+    for (const e of [-1, 1]) {
+      box(1.2, naveH + 1 - YB, 1.2, stone, xT + e * (trW / 2 + 0.3), (naveH + 1 + YB) / 2, ze + s * 0.3);
+      pinnacle(xT + e * (trW / 2 + 0.3), naveH + 1, ze + s * 0.3, 1);
     }
   }
-  // ábside poligonal
-  const apse = new THREE.CylinderGeometry(naveW / 2 + 2, naveW / 2 + 2, naveH - 3, 10, 1, false, 0, Math.PI);
-  add(apse, stone, nx0, (naveH - 3) / 2, 0, Math.PI);
-  const apseRoof = new THREE.ConeGeometry(naveW / 2 + 2.6, 9, 10, 1, false, 0, Math.PI);
-  add(apseRoof, slate, nx0, naveH - 3 + 4.5, 0, Math.PI);
-  // fachada + torre central con aguja
-  const fx = L / 2 - towerW / 2;
-  add(new THREE.BoxGeometry(towerW * 0.9, naveH + 4, W * 0.95), stone, fx - towerW * 0.15, (naveH + 4) / 2 - 1, 0);
-  const towerH = 42;
-  add(new THREE.BoxGeometry(towerW, towerH, towerW), stone, fx, towerH / 2 - 1, 0);
-  // pináculos en esquinas
+  // ---- torre-fachada ----
+  const tcx = xF - tw / 2;
+  box(tw, TH - YB, tw, stone, tcx, (TH + YB) / 2, 0);
+  // contrafuertes de esquina escalonados, rematados por los cuatro pináculos grandes
   for (const a of [-1, 1]) for (const b of [-1, 1]) {
-    add(new THREE.BoxGeometry(1.4, towerH + 3, 1.4), stone2, fx + a * towerW / 2, (towerH + 3) / 2 - 1, b * towerW / 2);
-    add(new THREE.ConeGeometry(1.1, 6, 4), slate, fx + a * towerW / 2, towerH + 5, b * towerW / 2, Math.PI / 4);
+    const px = tcx + a * (tw / 2 + 0.2), pz = b * (tw / 2 + 0.2);
+    box(2.0, 24 - YB, 2.0, stone, px, (24 + YB) / 2, pz);
+    box(1.6, TH + 1 - 24, 1.6, stone, px, (TH + 1 + 24) / 2, pz);
+    add(new THREE.CylinderGeometry(0.75, 0.8, 4, 8), stone, px, TH + 3, pz);
+    add(new THREE.ConeGeometry(0.85, 8.5, 8), slate, px, TH + 5 + 4.25, pz);
+    add(new THREE.SphereGeometry(0.22, 6, 4), gold, px, TH + 9.6, pz);
   }
-  // portal y rosetón
-  const ros = new THREE.Mesh(new THREE.CircleGeometry(3.4, 24), new THREE.MeshStandardMaterial({ map: rosetteTexture(), roughness: 0.4 }));
-  ros.position.set(fx + towerW / 2 + 0.08, 20, 0); ros.rotation.y = Math.PI / 2; g.add(ros);
-  const door = new THREE.Shape([new THREE.Vector2(-2.2, 0), new THREE.Vector2(2.2, 0), new THREE.Vector2(2.2, 6), new THREE.Vector2(0, 9.5), new THREE.Vector2(-2.2, 6)]);
-  const dm = new THREE.Mesh(new THREE.ShapeGeometry(door), new THREE.MeshStandardMaterial({ color: '#3a2a20', roughness: 0.8 }));
-  dm.position.set(fx + towerW / 2 + 0.08, 0, 0); dm.rotation.y = Math.PI / 2; g.add(dm);
-  for (const s of [-1, 1]) {
-    const lancet = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape([new THREE.Vector2(-0.8, 0), new THREE.Vector2(0.8, 0), new THREE.Vector2(0.8, 5), new THREE.Vector2(0, 7), new THREE.Vector2(-0.8, 5)])), glass);
-    lancet.position.set(fx + towerW / 2 + 0.08, 29, s * 2.3); lancet.rotation.y = Math.PI / 2; g.add(lancet);
+  // cornisas (impostas) alrededor de la torre
+  for (const y of [9.6, 21, 31.5, TH - 0.4]) box(tw + 0.5, 0.45, tw + 0.5, trim, tcx, y, 0);
+  // campanario: dos ventanales con persianas por cara + gablete encima
+  for (const [nx, nz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const fx = tcx + nx * tw / 2, fz = nz * tw / 2, side = new THREE.Vector2(-nz, nx);
+    for (const o of [-1.5, 1.5]) lancet(fx + side.x * o, TH - 11.5, fz + side.y * o, nx, nz, 1.5, 6.5, louvre);
+    triPrism(tw - 1.2, 4.6, 0.5, trim, fx + nx * 0.1, TH, fz + nz * 0.1, Math.atan2(nx, nz));
+    const cr = new THREE.Mesh(new THREE.CircleGeometry(0.9, 16), louvre); cr.position.set(fx + nx * 0.4, TH + 1.6, fz + nz * 0.4); cr.rotation.y = Math.atan2(nx, nz); g.add(cr);
   }
-  // campanario octogonal + aguja
-  add(new THREE.CylinderGeometry(towerW * 0.42, towerW * 0.46, 9, 8), stone2, fx, towerH + 3.5, 0, Math.PI / 8);
-  for (let k = 0; k < 8; k++) {
-    const a = (k / 8) * Math.PI * 2 + Math.PI / 8;
-    add(new THREE.BoxGeometry(0.15, 5, 1.6), glass, fx + Math.cos(a) * towerW * 0.44, towerH + 4, Math.sin(a) * towerW * 0.44, -a);
+  // aguja octogonal muy esbelta con lucarnas, cruz dorada a ~68 m
+  const spireH = 67.5 - TH;
+  add(new THREE.CylinderGeometry(3.4, 3.6, 1.2, 8), trim, tcx, TH + 0.6, 0, Math.PI / 8);
+  add(new THREE.ConeGeometry(3.3, spireH, 8), slate, tcx, TH + spireH / 2, 0, Math.PI / 8);
+  if (hi) for (const [nx, nz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const ry = Math.atan2(nx, nz);
+    triPrism(1.4, 2.0, 1.2, slate, tcx + nx * 2.75, TH + 5.5, nz * 2.75, ry);
+    box(nx ? 0.9 : 1.1, 1.4, nz ? 0.9 : 1.1, louvre, tcx + nx * 2.85, TH + 4.8, nz * 2.85);
   }
-  const spireH = 68 - (towerH + 8);
-  add(new THREE.ConeGeometry(towerW * 0.42, spireH, 8), slate, fx, towerH + 8 + spireH / 2 - 0.5, 0, Math.PI / 8);
-  add(new THREE.CylinderGeometry(0.08, 0.08, 3), new THREE.MeshStandardMaterial({ color: '#c8a85a', metalness: 0.8, roughness: 0.3 }), fx, 69, 0);
-  add(new THREE.BoxGeometry(0.08, 0.08, 1.4), new THREE.MeshStandardMaterial({ color: '#c8a85a', metalness: 0.8, roughness: 0.3 }), fx, 69.6, 0);
+  add(new THREE.CylinderGeometry(0.1, 0.1, 3.2, 6), gold, tcx, 67.5 + 1.2, 0);
+  box(0.12, 0.12, 1.5, gold, tcx, 69.3, 0);
+  // portal principal: arquivolta clara, fondo en sombra, puertas de madera y gablete
+  lancet(xF + 0.02, 0, 0, 1, 0, 4.4, 5.8, recess, 0.55);
+  box(0.14, 5.2, 3.4, wood, xF + 0.2, 2.6, 0);
+  triPrism(6.6, 3.6, 0.5, trim, xF + 0.3, 9.4, 0, Math.PI / 2);
+  // rosetón sobre el portal
+  const ros = new THREE.Mesh(new THREE.CircleGeometry(2.7, 28), new THREE.MeshStandardMaterial({ map: rosetteTexture(), roughness: 0.4 }));
+  ros.position.set(xF + 0.14, 16.2, 0); ros.rotation.y = Math.PI / 2; g.add(ros);
+  add(new THREE.CircleGeometry(3.1, 28), trim, xF + 0.07, 16.2, 0, Math.PI / 2);
+  // dos ventanales y reloj
+  lancet(xF, 22.3, -1.4, 1, 0, 1.2, 4.6); lancet(xF, 22.3, 1.4, 1, 0, 1.2, 4.6);
+  add(new THREE.CircleGeometry(1.6, 24), trim, xF + 0.06, 28.2, 0, Math.PI / 2);
+  add(new THREE.CircleGeometry(1.35, 24), white, xF + 0.1, 28.2, 0, Math.PI / 2);
+  box(0.05, 1.0, 0.1, louvre, xF + 0.14, 28.2 + 0.45, 0);
+  box(0.05, 0.1, 0.8, louvre, xF + 0.14, 28.2, 0.35);
+  // lucernas laterales de la torre (sobre las naves laterales)
+  for (const s of [-1, 1]) lancet(tcx, 13.5, s * tw / 2, 0, s, 1.1, 4);
 
+  // UV en metros por proyección (sillería y pizarra no se estiran)
+  mergeStatic(g);
+  for (const o of g.children) {
+    const m = o as THREE.Mesh; if (!m.isMesh) continue;
+    const mat = m.material;
+    if (mat === stone || mat === trim || mat === recess || mat === slate) boxUV(m.geometry, 0.25);
+  }
   g.updateMatrixWorld(true);
   // sólidos para colisión
   const toWorld = (a: number, b: number) => { const v = new THREE.Vector3(a, 0, b).applyMatrix4(g.matrixWorld); return [v.x, v.z]; };
   const rect = (x0: number, x1: number, z0: number, z1: number) => [...toWorld(x0, z0), ...toWorld(x1, z0), ...toWorld(x1, z1), ...toWorld(x0, z1)];
+  const wAll = naveW / 2 + aisleW + 1;
   const solids = [
-    { ring: rect(-L / 2, L / 2 - towerW, -W / 2, W / 2), top: y0 + naveH + naveW * 0.5 },
-    { ring: rect(fx - towerW / 2, fx + towerW / 2, -towerW / 2, towerW / 2), top: y0 + towerH + 8 },
+    { ring: rect(xA, xF - tw, -naveW / 2, naveW / 2), top: y0 + naveH + rise * 0.6 },
+    { ring: rect(xT + trW / 2, xF - 1, -wAll, -naveW / 2), top: y0 + aisleH + 1.5 },
+    { ring: rect(xT + trW / 2, xF - 1, naveW / 2, wAll), top: y0 + aisleH + 1.5 },
+    { ring: rect(xT - trW / 2, xT + trW / 2, -TW / 2, TW / 2), top: y0 + naveH + rise * 0.6 },
+    { ring: rect(xA - naveW / 2, xA, -naveW / 2, naveW / 2), top: y0 + naveH },
+    { ring: rect(xF - tw - 0.8, xF + 0.8, -tw / 2 - 0.8, tw / 2 + 0.8), top: y0 + TH + 4 },
   ];
-  const fr = toWorld(fx + towerW / 2 + 14, 0);
-  mergeStatic(g);
+  const fr = toWorld(xF + 14, 0);
   return { group: g, solids, front: { x: fr[0], z: fr[1] } };
+}
+
+/** UV planas en metros según la normal dominante (para texturas repetidas en geometría fusionada). */
+function boxUV(geo: THREE.BufferGeometry, scale: number) {
+  const p = geo.attributes.position, n = geo.attributes.normal; if (!n) return;
+  const uv = new Float32Array(p.count * 2);
+  for (let i = 0; i < p.count; i++) {
+    const ax = Math.abs(n.getX(i)), ay = Math.abs(n.getY(i)), az = Math.abs(n.getZ(i));
+    let u: number, v: number;
+    if (ay > ax && ay > az) { u = p.getX(i); v = p.getZ(i); }
+    else if (ax > az) { u = p.getZ(i); v = p.getY(i); }
+    else { u = p.getX(i); v = p.getY(i); }
+    uv[i * 2] = u * scale; uv[i * 2 + 1] = v * scale;
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
 }
 
 /** Veleros y lanchas amarrados cerca del puerto (solo donde hay agua). */
