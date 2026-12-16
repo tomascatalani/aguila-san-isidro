@@ -624,7 +624,8 @@ for (const home of HOMES) {
   });
   const keepB = (b) => { const [cx, cz] = centroid(b.ring); return !inLot(cx, cz, 1.5) && !b.ring.some((p) => inLot(p[0], p[1], -0.4)); };
   for (const list of [buildings, procHouses]) { const k = list.filter(keepB); list.length = 0; list.push(...k); }
-  const kt = trees.filter((t) => !inLot(t[0], t[1], 1.0)); trees.length = 0; trees.push(...kt);
+  // y el punto de vereda de cada casa (donde aparece la nena): sin árbol encima
+  const kt = trees.filter((t) => !inLot(t[0], t[1], 1.0) && !homeMarks.some((h) => Math.hypot(t[0] - h.x, t[1] - h.z) < 2.5)); trees.length = 0; trees.push(...kt);
 }
 for (const h of homeMarks) delete h.lot;
 

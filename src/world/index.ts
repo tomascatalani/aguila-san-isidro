@@ -79,6 +79,8 @@ class World implements WorldApi {
   // obstáculos chicos (autos estacionados, bancos, faroles, monumento): grilla de 4 m con cajas orientadas
   // [x, z, hx, hz, cos, sin, top] por obstáculo; los autos salen de la misma lista determinista que se dibuja
   private props = new Map<number, number[]>();
+  /** objetos sueltos con visibilidad por distancia a la cámara (teselas de costa, mobiliario de la plaza) */
+  private lod: { o: THREE.Object3D; x: number; z: number; r: number; d: number; maxH: number }[] = [];
   /** Nivel del agua del río (y del mundo). */
   waterLevel = 0;
   // copas detalladas: UNA malla instanciada con los árboles a menos de nearTreeR de la cámara (el resto, copa simple por chunk)
@@ -142,7 +144,9 @@ class World implements WorldApi {
     this.maqueta = new MaquetaGround(meta as Meta & { ground?: GroundMeta }, (x, z) => this.bakedGround(x, z), this.waterY, this.low, this.aniso);
     this.osmRoot.add(this.maqueta.group);
     this.makeWater();
-    this.osmRoot.add(buildShore(meta.height, (x, z) => this.bakedGround(x, z), this.waterY, this.low));
+    const shore = buildShore(meta.height, (x, z) => this.bakedGround(x, z), this.waterY, this.low);
+    this.osmRoot.add(shore);
+    for (const o of shore.children) this.lod.push({ o, x: o.userData.cx, z: o.userData.cz, r: 283, d: o.userData.kind === 'reeds' ? (this.low ? 220 : 500) : (this.low ? 900 : 3000), maxH: o.userData.kind === 'reeds' ? 150 : 1e9 });
 
     // Catedral procedural
     const cat = this.landmarks.find((l) => l.id === 'catedral')!;
@@ -170,6 +174,7 @@ class World implements WorldApi {
       const paths = this.roads.filter((r) => ['footway', 'path', 'pedestrian'].includes(r.kind) && r.points.some((p) => pointInRing(p.x, p.z, ring))).map((r) => r.points);
       const pf = buildPlazaFurniture(ring, paths, (x, z) => this.groundHeight(x, z), (x, z) => pointInRing(x, z, ring), q);
       this.osmRoot.add(pf.group);
+      for (const o of pf.group.children) if ((o as THREE.InstancedMesh).isInstancedMesh) this.lod.push({ o, x: plaza.x, z: plaza.z, r: 120, d: this.low ? 280 : 700, maxH: 250 });
       for (const p of pf.props) this.addProp(p.x, p.z, p.hx, p.hz, p.yaw, p.top);
     }
     // Veleros en el río frente al puerto
@@ -424,7 +429,10 @@ class World implements WorldApi {
     c.roadMeshes = [...buildRoads(c.data.r, this.meta.kinds, gh, this.mats, true, low), ...buildSmallWater(c.data.w, gh, this.mats)];
     for (const m of c.roadMeshes) g.add(m);
     c.detail = b.meshes.filter((m) => m.userData.near);
-    c.greens = buildGreens(c.data.g ?? [], gh, this.mats, low);
+    c.greens = buildGreens(c.data.g ?? [], gh, this.mats, low, (x, z) => {
+      for (let j = 0; j < 9; j++) { const a = (j / 8) * Math.PI * 2, r = j === 8 ? 0 : 45; if (this.bakedGround(x + Math.cos(a) * r, z + Math.sin(a) * r) < this.waterY + 0.3) return true; }
+      return false;
+    });
     for (const m of c.greens) g.add(m);
     c.trees = buildTrees(c.data.t, gh, this.mats, low ? 2 : 1, !low && this.ctx.renderer.shadowMap.enabled);
     if (c.trees) g.add(c.trees.group);
@@ -437,19 +445,27 @@ class World implements WorldApi {
     const cam = this.ctx.camera;
     const camH = cam.position.y - this.bakedGround(cam.position.x, cam.position.z);
     this.updateGoogle(dt, camH);
-    const foot = camH < 25;
     if (this.terrain) {
-      // con satélite: ESRI en vuelo; a pie, la maqueta por encima en un radio cercano
-      if (this.osmRoot.visible) this.terrain.update(cam.position, camH);
-      const r = this.low ? 500 : 700;
-      this.terrain.plainRadius = foot ? r + 100 : 0;
-      this.terrain.hideRadius = foot ? r : 0;
-      this.maqueta.group.visible = foot;
-      if (foot) this.maqueta.update(cam.position, r);
+      // con satélite: a pie y en vuelo bajo manda la maqueta nítida en un círculo amplio alrededor de la cámara
+      // (el satélite de cerca son techos y copas fotografiados pegados al piso); el satélite queda para lo lejano
+      // y para vuelo alto. El círculo se achica entre 110 y 170 m y su borde es un tramado de 180 m.
+      const k = Math.min(1, Math.max(0, (170 - camH) / 60));
+      const r = k * (this.low ? 650 + Math.min(camH, 110) * 2 : 900 + Math.min(camH, 110) * 4);
+      const W = Math.min(180, r * 0.4);
+      const on = r > 30;
+      if (this.osmRoot.visible) {
+        this.terrain.hideRadius = on ? r - W : 0;
+        this.terrain.plainRadius = on ? r - W : 0;
+        this.terrain.update(cam.position, camH);
+      }
+      this.maqueta.group.visible = on;
+      this.maqueta.fade.value.set(cam.position.x, cam.position.z, on ? r : 0, W);
+      if (on) this.maqueta.update(cam.position, r);
     } else this.maqueta.update(cam.position, 0);
     this.env.update(focus, cam);
     this.waterNormal.offset.set(this.time * 0.004, this.time * 0.0025);
     for (const h of this.homes) h.update(this.time, cam.position, camH);
+    for (const l of this.lod) l.o.visible = camH < l.maxH && Math.hypot(l.x - cam.position.x, l.z - cam.position.z) - l.r < l.d;
 
     // carga progresiva: datos de los chunks más cercanos sin cargar
     const list = [...this.chunks.values()].sort((a, b) => Math.hypot(a.cx - focus.x, a.cz - focus.z) - Math.hypot(b.cx - focus.x, b.cz - focus.z));
@@ -474,7 +490,7 @@ class World implements WorldApi {
       const d = Math.max(0, Math.hypot(c.cx - cam.position.x, c.cz - cam.position.z) - 250);
       c.group.visible = d < chunkMax;
       if (c.roadMeshes) for (const m of c.roadMeshes) m.visible = d < (low ? 600 : 1200);
-      if (c.detail) for (const m of c.detail) m.visible = d < (low ? 200 : 450);
+      if (c.detail) for (const m of c.detail) m.visible = d < 600 && Math.hypot(m.userData.cx - cam.position.x, m.userData.cz - cam.position.z) - 88 < (low ? 140 : 420);
       if (c.greens) for (const m of c.greens) m.visible = greensOn && d < 600;
       if (!c.trees) continue;
       c.trees.group.visible = d < treeMax;
@@ -550,6 +566,19 @@ class World implements WorldApi {
     const pt = this.propTop(x, z); if (pt > h) h = pt;
     const ct = this.crownTop.get((Math.floor(x / 4) + 4096) * 8192 + (Math.floor(z / 4) + 4096));
     if (ct !== undefined && ct > h) h = ct;
+    return Math.max(h, this.waterY);
+  }
+
+  /**
+   * Altura (y de mundo) de lo sólido BAJO en (x, z): autos, bancos, faroles, monumento y sólidos de hasta 3,5 m
+   * sobre el suelo (cercos, muretes); sin copas de árboles ni techos. Sin obstáculo = suelo (o nivel del agua).
+   */
+  lowObstacleHeight(x: number, z: number): number {
+    const g = this.bakedGround(x, z);
+    let h = g;
+    const s = this.solids.find(x, z);
+    if (s && s.top - g <= 3.5) h = Math.max(h, s.top);
+    const pt = this.propTop(x, z); if (pt > h) h = pt;
     return Math.max(h, this.waterY);
   }
 

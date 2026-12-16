@@ -721,14 +721,32 @@ export function buildShore(grid: { x0: number; z0: number; step: number; nx: num
     }
     o.push(p[p.length - 1]); return o;
   };
-  const pos: number[] = [], col: number[] = [], idx: number[] = [];
-  const sand = new THREE.Color('#cdbb92'), mud = new THREE.Color('#9c8f6c');
-  const reeds: THREE.Matrix4[] = [];
+  const sand = new THREE.Color('#bfae86'), mud = new THREE.Color('#948868');
+  // salida en teselas de 400 m (visibilidad por distancia desde World.update: la costa entera son decenas de km)
+  const T = 400;
+  type Tile = { pos: number[]; col: number[]; idx: number[]; reeds: THREE.Matrix4[]; cx: number; cz: number };
+  const tiles = new Map<string, Tile>();
+  const tileAt = (x: number, z: number) => {
+    const ix = Math.floor(x / T), iz = Math.floor(z / T), k = ix + '_' + iz;
+    let t = tiles.get(k); if (!t) tiles.set(k, (t = { pos: [], col: [], idx: [], reeds: [], cx: (ix + 0.5) * T, cz: (iz + 0.5) * T }));
+    return t;
+  };
   let seed = 5; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), Y = new THREE.Vector3(0, 1, 0), sc = new THREE.Vector3();
+  // el corte real agua/terreno sigue los triángulos de la grilla de 20 m (zigzag de varios metros): la cinta lo tapa
+  const OFF = [-9, -4, 0, 5, 11, 17, 25], AL = [0, 0.9, 0.97, 0.97, 0.85, 0.45, 0], LIFT = [0.03, 0.06, 0.1, 0.12, 0.12, 0.12, 0.12], NP = OFF.length;
   for (const raw of lines) {
-    const p = chaikin(chaikin(raw));
-    const base = pos.length / 3;
+    let len = 0; for (let i = 0; i + 1 < raw.length; i++) len += Math.hypot(raw[i + 1][0] - raw[i][0], raw[i + 1][1] - raw[i][1]);
+    if (len < 80) continue; // islotes/charcos de la grilla: sin cinta
+    // suavizado y remuestreo cada ~4 m (la cinta tiene que quedar por encima de los triángulos de 20 m del suelo)
+    const p0 = chaikin(raw), p: [number, number][] = [p0[0]];
+    for (let i = 1; i < p0.length; i++) {
+      const a = p0[i - 1], b = p0[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]), m = Math.max(1, Math.round(L / 4));
+      for (let k = 1; k <= m; k++) p.push([a[0] + ((b[0] - a[0]) * k) / m, a[1] + ((b[1] - a[1]) * k) / m]);
+    }
+    const gMax = (x: number, z: number) => Math.max(ground(x, z), ground(x + 2.5, z), ground(x - 2.5, z), ground(x, z + 2.5), ground(x, z - 2.5), ground(x + 4, z + 4), ground(x - 4, z - 4), ground(x + 4, z - 4), ground(x - 4, z + 4));
+    // perfil por punto: NP vértices (agua → orilla → tierra)
+    const prof: number[][] = [];
     for (let i = 0; i < p.length; i++) {
       const a = p[Math.max(0, i - 1)], b = p[Math.min(p.length - 1, i + 1)];
       let dx = b[0] - a[0], dz = b[1] - a[1]; const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
@@ -736,47 +754,53 @@ export function buildShore(grid: { x0: number; z0: number; step: number; nx: num
       if (ground(p[i][0] + nxl * 4, p[i][1] + nzl * 4) < ground(p[i][0] - nxl * 4, p[i][1] - nzl * 4)) { nxl = -nxl; nzl = -nzl; }
       const [x, z] = p[i];
       const c = rnd() < 0.5 ? sand : mud;
-      const put = (ox: number, y: number, al: number, cc: THREE.Color) => { pos.push(x + nxl * ox, y, z + nzl * ox); col.push(cc.r, cc.g, cc.b, al); };
-      put(-4, waterY + 0.03, 0, c);
-      put(0, waterY + 0.07, 0.92, c);
-      put(4, Math.max(waterY + 0.08, ground(x + nxl * 4, z + nzl * 4) + 0.12), 0.88, c);
-      put(9, Math.max(waterY + 0.09, ground(x + nxl * 9, z + nzl * 9) + 0.14), 0.5, c);
-      put(15, Math.max(waterY + 0.1, ground(x + nxl * 15, z + nzl * 15) + 0.16), 0, c);
+      const v: number[] = [];
+      for (let k = 0; k < NP; k++) {
+        const px = x + nxl * OFF[k], pz = z + nzl * OFF[k];
+        const y = k === 0 ? waterY + LIFT[0] : Math.max(waterY + LIFT[k], gMax(px, pz) + LIFT[k]);
+        v.push(px, y, pz, c.r, c.g, c.b, AL[k]);
+      }
+      prof.push(v);
       // juncos: matas en la orilla (un poco adentro del agua y en el barro)
       if (rnd() < (low ? 0.3 : 0.6)) for (let t = low ? 1 : 1 + Math.floor(rnd() * 3); t > 0; t--) {
         const off = -1.5 + rnd() * 5, sl = (rnd() - 0.5) * 3, rx = x + nxl * off - nzl * sl, rz = z + nzl * off + nxl * sl;
         q.setFromAxisAngle(Y, rnd() * 6.28);
         const s = 1.0 + rnd() * 0.9;
-        reeds.push(m4.clone().compose(new THREE.Vector3(rx, Math.max(waterY, ground(rx, rz)), rz), q, sc.set(s, s * (0.8 + rnd() * 0.6), s)));
+        tileAt(rx, rz).reeds.push(m4.clone().compose(new THREE.Vector3(rx, Math.max(waterY, ground(rx, rz)), rz), q, sc.set(s, s * (0.8 + rnd() * 0.6), s)));
       }
     }
-    for (let i = 0; i + 1 < p.length; i++) for (let k = 0; k < 4; k++) {
-      const a = base + i * 5 + k, b = a + 5;
-      idx.push(a, a + 1, b, a + 1, b + 1, b);
+    for (let i = 0; i + 1 < p.length; i++) {
+      const t = tileAt((p[i][0] + p[i + 1][0]) / 2, (p[i][1] + p[i + 1][1]) / 2), base = t.pos.length / 3;
+      for (const v of [prof[i], prof[i + 1]]) for (let k = 0; k < NP; k++) { t.pos.push(v[k * 7], v[k * 7 + 1], v[k * 7 + 2]); t.col.push(v[k * 7 + 3], v[k * 7 + 4], v[k * 7 + 5], v[k * 7 + 6]); }
+      for (let k = 0; k < NP - 1; k++) { const a = base + k, b2 = a + NP; t.idx.push(a, a + 1, b2, a + 1, b2 + 1, b2); }
     }
   }
-  if (idx.length) {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
-    geo.setIndex(idx); geo.computeVertexNormals();
-    // normales hacia arriba siempre (la cinta es casi horizontal)
-    const nr = geo.attributes.normal as THREE.BufferAttribute; for (let i = 0; i < nr.count; i++) nr.setXYZ(i, 0, 1, 0);
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, depthWrite: false, roughness: 0.95, side: THREE.DoubleSide }));
-    mesh.renderOrder = 1; mesh.receiveShadow = !low; g.add(mesh);
+  const ribbonMat = new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, depthWrite: false, roughness: 0.95, side: THREE.DoubleSide });
+  // mata de juncos: 7 hojas finas (triángulos) en abanico, ~1.6 m
+  const rp: number[] = [];
+  for (let k = 0; k < 7; k++) {
+    const a = (k / 7) * Math.PI * 2, lean = 0.25 + (k % 3) * 0.12, h = 1.2 + (k % 4) * 0.2;
+    const bx = Math.cos(a) * 0.12, bz = Math.sin(a) * 0.12, px = -Math.sin(a) * 0.08, pz = Math.cos(a) * 0.08;
+    rp.push(bx - px, 0, bz - pz, bx + px, 0, bz + pz, bx + Math.cos(a) * lean, h, bz + Math.sin(a) * lean);
   }
-  if (reeds.length) {
-    // mata de juncos: 7 hojas finas (triángulos) en abanico, ~1.6 m
-    const rp: number[] = [];
-    for (let k = 0; k < 7; k++) {
-      const a = (k / 7) * Math.PI * 2, lean = 0.25 + (k % 3) * 0.12, h = 1.2 + (k % 4) * 0.2;
-      const bx = Math.cos(a) * 0.12, bz = Math.sin(a) * 0.12, px = -Math.sin(a) * 0.08, pz = Math.cos(a) * 0.08;
-      rp.push(bx - px, 0, bz - pz, bx + px, 0, bz + pz, bx + Math.cos(a) * lean, h, bz + Math.sin(a) * lean);
+  const rg = new THREE.BufferGeometry(); rg.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); rg.computeVertexNormals();
+  const reedMat = new THREE.MeshStandardMaterial({ color: '#7d8a4a', roughness: 0.9, side: THREE.DoubleSide });
+  for (const t of tiles.values()) {
+    if (t.idx.length) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(t.pos, 3));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(t.col, 4));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(new Array(t.pos.length).fill(0).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+      geo.setIndex(t.idx); geo.computeBoundingSphere();
+      const mesh = new THREE.Mesh(geo, ribbonMat);
+      mesh.renderOrder = 1; mesh.receiveShadow = !low; mesh.name = 'cinta'; mesh.userData = { cx: t.cx, cz: t.cz, kind: 'ribbon' };
+      g.add(mesh);
     }
-    const rg = new THREE.BufferGeometry(); rg.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); rg.computeVertexNormals();
-    const im = new THREE.InstancedMesh(rg, new THREE.MeshStandardMaterial({ color: '#7d8a4a', roughness: 0.9, side: THREE.DoubleSide }), reeds.length);
-    reeds.forEach((mm, i) => im.setMatrixAt(i, mm));
-    im.computeBoundingSphere(); im.name = 'juncos'; g.add(im);
+    if (t.reeds.length) {
+      const im = new THREE.InstancedMesh(rg, reedMat, t.reeds.length);
+      t.reeds.forEach((mm, i) => im.setMatrixAt(i, mm));
+      im.computeBoundingSphere(); im.name = 'juncos'; im.userData = { cx: t.cx, cz: t.cz, kind: 'reeds' }; g.add(im);
+    }
   }
   return g;
 }
