@@ -100,6 +100,9 @@ interface Npc {
   bubbleT: number;
   pendingLine: 'greet' | 'eagle' | null;
   lastLine: string;
+  /** cuándo dijo cada frase (para no repetirla) */
+  said: Map<string, number>;
+  reslot: boolean;
   animAcc: number;
   hiddenT: number;
   stuckT: number;
@@ -108,7 +111,10 @@ interface Npc {
 const FAMILY_RANGE = { max: 80, respawnFar: 115, spawnMin: 25, spawnMax: 60 };
 const HOME_RANGE = { wander: 45, respawnFar: 120, meet: 150 };
 const CROWD_RANGE = { max: 150, respawnFar: 175, spawnMin: 45, spawnMax: 140 };
-const GREET_DIST = 3.0; // a 2,5–3,5 m de la nena, del lado opuesto a la cámara
+const GREET_DIST = 2.75; // a 2,5–3 m de la nena, a un costado en pantalla (35–45° del eje cámara→nena)
+const LINE_COOLDOWN = 45; // la misma frase, el mismo personaje: no antes de 45 s
+const LAND_NEAR = 40; // al aterrizar, solo se acercan los que están a menos de 40 m
+const GREET_TIME = 7; // cubre la tarjeta "¡Encontraste…!" y el focusOn de 3 s de missions
 const SAY_GAP = 6; // como máximo una frase hablada cada ~6 s entre todos
 const STROLL = { secs: 100, homeMax: 700, rmin: 38, rmax: 58 };
 const EAGLE_HOME = { alt: 60, dist: 90 };
@@ -131,6 +137,8 @@ export function getNpcPositions(): { id: string; name: string; x: number; z: num
 /** Solo para el banco de pruebas. */
 export const debugNpcs = {
   place: (_id: string, _x: number, _z: number, _h?: number) => {},
+  /** que venga a saludar ya (sin esperar enfriamientos) */
+  approach: (_id: string) => {},
   list: () => [] as { id: string; state: string; x: number; y: number; z: number; h: number; bubble: boolean; vis: boolean }[],
   said: [] as { t: number; id: string; text: string }[],
   paused: false,
@@ -147,6 +155,7 @@ export function createCharactersImpl(): CharactersApi {
   let syncT = 0;
   let speakingUntil = 0; // turnos para hablar: un globito por vez
   let lastSaid = -1e9; // última frase dicha en voz alta (ctx.say)
+  let lastFlight = -1e9; // último instante en que la nena volaba
 
   const blocked = (x: number, z: number) => { try { return ctx.world.isBlocked(x, z); } catch { return false; } };
   const ground = (x: number, z: number) => { try { return ctx.world.groundHeight(x, z) || 0; } catch { return 0; } };
@@ -174,24 +183,58 @@ export function createCharactersImpl(): CharactersApi {
   /** dice en voz alta una frase de la familia (como máximo una cada SAY_GAP s entre todos); devuelve el texto o null */
   function speak(n: Npc, kind: 'greet' | 'eagle'): string | null {
     if (!n.spoken || !ctx.say || time - lastSaid < SAY_GAP) return null;
-    const sp = kind === 'eagle' ? n.spoken.eagle : n.spoken.greet;
-    let t = sp[(Math.random() * sp.length) | 0];
-    if (t === n.lastLine && sp.length > 1) t = sp[(sp.indexOf(t) + 1) % sp.length];
+    const sp = fresh(n, kind === 'eagle' ? n.spoken.eagle : n.spoken.greet, (t) => t);
+    if (!sp.length) return null;
+    const t = sp[(Math.random() * sp.length) | 0];
     n.lastLine = t;
+    n.said.set(t, time);
     lastSaid = time;
     try { ctx.say(t); } catch { /* la voz es opcional */ }
     if (import.meta.env.DEV) debugNpcs.said.push({ t: +time.toFixed(1), id: n.look.id, text: t });
     return t;
   }
 
+  /** el globito no se corta contra los bordes de la pantalla ni queda bajo el HUD de arriba:
+   *  se corre el ancla del sprite (center) para que entre completo en el cuadro */
+  const bubbleAnchor = new THREE.Vector3(), bubbleView = new THREE.Vector3();
+  function clampBubble(b: THREE.Sprite) {
+    const cam = ctx.camera as THREE.PerspectiveCamera;
+    b.center.set(0.5, 0);
+    if (!cam.isPerspectiveCamera) return;
+    b.updateWorldMatrix(true, false);
+    b.getWorldPosition(bubbleAnchor);
+    bubbleView.copy(bubbleAnchor).applyMatrix4(cam.matrixWorldInverse);
+    const depth = -bubbleView.z;
+    if (depth < 0.3) return;
+    bubbleAnchor.project(cam);
+    const th = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
+    const H = b.scale.y / (depth * th), W = b.scale.x / (depth * th * cam.aspect); // tamaño en NDC
+    const ax = bubbleAnchor.x, ay = bubbleAnchor.y;
+    const mx = 0.97;
+    let cx = 0.5;
+    if (W < 2 * mx) cx = THREE.MathUtils.clamp(0.5, 1 - (mx - ax) / W, (ax + mx) / W);
+    // franja de arriba ocupada por el HUD (brújula al centro; tarjeta de misión arriba a la derecha)
+    const right = ax + (1 - cx) * W > 0.33;
+    const yTop = right ? 0.3 : 0.7;
+    let cy = 0;
+    if (ay + H > yTop) cy = Math.min(1.4, 1 - (yTop - ay) / H);
+    b.center.set(THREE.MathUtils.clamp(cx, 0, 1), cy);
+  }
+
+  /** frases que este personaje no dijo en los últimos LINE_COOLDOWN s */
+  function fresh<T>(n: Npc, pool: T[], key: (x: T) => string): T[] {
+    return pool.filter((x) => time - (n.said.get(key(x)) ?? -1e9) >= LINE_COOLDOWN && key(x) !== n.lastLine);
+  }
+
   function trySay(n: Npc, kind: 'greet' | 'eagle'): boolean {
     if (time < speakingUntil) { n.pendingLine = kind; return false; }
     n.pendingLine = null;
     const fast = (ctx.player?.speed ?? 0) > 3 && !playerFlying();
-    const pool: Line[] = kind === 'eagle' ? n.lines.eagle : fast ? n.lines.running : n.lines.greet;
-    let line = pool[(Math.random() * pool.length) | 0];
-    if (line.t === n.lastLine && pool.length > 1) line = pool[(pool.indexOf(line) + 1) % pool.length];
+    const pool = fresh(n, kind === 'eagle' ? n.lines.eagle : fast ? n.lines.running : n.lines.greet, (l: Line) => l.t);
+    if (!pool.length) return false; // ya dijo todo hace poco: saluda sin hablar
+    const line = pool[(Math.random() * pool.length) | 0];
     n.lastLine = line.t;
+    n.said.set(line.t, time);
     // familia: la frase se dice en voz alta (ella no lee) y el globito muestra lo mismo;
     // si otro acaba de hablar, queda pendiente y se dice apenas se pueda (mientras siga saludando)
     const said = speak(n, kind);
@@ -358,8 +401,32 @@ export function createCharactersImpl(): CharactersApi {
     n.heading = angleLerp(n.heading, Math.atan2(-(x - n.pos.x), -(z - n.pos.z)), Math.min(1, dt * 5));
   }
 
-  /** lugar de llegada: DELANTE de la nena respecto de la cámara (del lado opuesto, dentro del cuadro), mirándola.
-   *  Cada familiar tiene su lugar en un abanico; si está bloqueado o fuera de cuadro, el libre más cercano. */
+  /** ¿qué tan malo es (x,z) para saludar? (Infinity = imposible). A un costado de la nena en pantalla, sin
+   *  quedar detrás de ella, a la vista de la cámara, lejos de paredes y con el camino libre. */
+  function slotCost(n: Npc, x: number, z: number): number {
+    const p = playerPos(), cam = ctx.camera.position;
+    if (blocked(x, z) || !clearLine(p.x, p.z, x, z)) return Infinity;
+    const fx = p.x - cam.x, fz = p.z - cam.z, fl = Math.hypot(fx, fz) || 1;
+    const dx = x - p.x, dz = z - p.z, d = Math.hypot(dx, dz) || 1;
+    // ángulo respecto del eje cámara→nena (0 = justo detrás de ella)
+    const ang = Math.acos(THREE.MathUtils.clamp((dx * fx + dz * fz) / (d * fl), -1, 1));
+    let cost = Math.abs(ang - 0.7) * 3 + Math.abs(d - GREET_DIST) * 0.8;
+    if (ang < 0.5) cost += 20; // escondido detrás de la nena
+    // en cuadro y con margen (no en el borde)
+    tmp.set(x, ground(x, z) + 1.2, z).project(ctx.camera);
+    if (tmp.z > 1 || Math.abs(tmp.x) > 0.78 || tmp.y < -0.9 || tmp.y > 0.75) cost += 10;
+    if (!clearLine(cam.x, cam.z, x, z)) cost += 12; // una casa entre la cámara y él
+    // lejos de paredes
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      if (blocked(x + Math.cos(a) * 1.3, z + Math.sin(a) * 1.3)) cost += 1.5;
+    }
+    if (familyRegistry.some((o) => o !== n && o.slotPos && Math.hypot(o.slotPos.x - x, o.slotPos.z - z) < 1.4)) cost += 6;
+    return cost;
+  }
+
+  /** lugar de llegada: a 2,5–3 m de la nena, a 35–45° del eje cámara→nena (a su izquierda o derecha en pantalla),
+   *  del lado libre y más lejos de paredes. Se recalcula seguido: si la cámara orbita, se reacomoda. */
   function slotTarget(n: Npc): { x: number; z: number } {
     if (n.slotPos && time < n.slotT) return n.slotPos;
     const p = playerPos();
@@ -367,19 +434,17 @@ export function createCharactersImpl(): CharactersApi {
     let fx = p.x - cam.x, fz = p.z - cam.z;
     if (Math.hypot(fx, fz) < 0.5) { const h = ctx.player?.heading ?? 0; fx = Math.sin(h); fz = -Math.cos(h); }
     const base = Math.atan2(fx, -fz); // convención: adelante = (sin a, -cos a)
-    const want = base + n.slot * 0.5;
+    const pref = n.slot % 2 === 0 ? 1 : -1; // cada uno prefiere un lado (si están los dos libres)
     let best: { x: number; z: number } | null = null, bestCost = Infinity;
-    for (const da of [0, 0.25, -0.25, 0.5, -0.5, 0.8, -0.8, 1.1, -1.1]) {
-      for (const d of [GREET_DIST, 2.6, 3.4]) {
-        const a = want + da;
-        const x = p.x + Math.sin(a) * d, z = p.z - Math.cos(a) * d;
-        if (blocked(x, z) || !clearLine(p.x, p.z, x, z)) continue;
-        const vis = inView(x, ground(x, z), z);
-        const cost = Math.abs(da) + Math.abs(d - GREET_DIST) * 0.3 + (vis ? 0 : 5) +
-          (familyRegistry.some((o) => o !== n && o.slotPos && Math.hypot(o.slotPos.x - x, o.slotPos.z - z) < 1.2) ? 3 : 0);
-        if (cost < bestCost) { bestCost = cost; best = { x, z }; }
+    for (const side of [pref, -pref]) {
+      for (const da of [0.7, 0.62, 0.78, 0.9, 1.1]) {
+        for (const d of [GREET_DIST, 2.5, 3.0]) {
+          const a = base + side * da;
+          const x = p.x + Math.sin(a) * d, z = p.z - Math.cos(a) * d;
+          const c = slotCost(n, x, z) + (side === pref ? 0 : 0.4);
+          if (c < bestCost) { bestCost = c; best = { x, z }; }
+        }
       }
-      if (bestCost < 0.6) break;
     }
     if (!best) {
       const dx = n.pos.x - p.x, dz = n.pos.z - p.z, L = Math.hypot(dx, dz) || 1;
@@ -388,6 +453,18 @@ export function createCharactersImpl(): CharactersApi {
     n.slotPos = best;
     n.slotT = time + 0.4;
     return best;
+  }
+
+  /** saludando: mira a la nena, girado un poco hacia la cámara (3/4) para que se le vea la cara */
+  function faceGreet(n: Npc, dt: number) {
+    const p = playerPos(), cam = ctx.camera.position;
+    let ax = p.x - n.pos.x, az = p.z - n.pos.z;
+    const al = Math.hypot(ax, az) || 1;
+    let bx = cam.x - n.pos.x, bz = cam.z - n.pos.z;
+    const bl = Math.hypot(bx, bz) || 1;
+    ax /= al; az /= al; bx /= bl; bz /= bl;
+    const x = ax + 0.7 * bx, z = az + 0.7 * bz;
+    n.heading = angleLerp(n.heading, Math.atan2(-x, -z), Math.min(1, dt * 5));
   }
 
   function think(n: Npc, dt: number) {
@@ -405,19 +482,25 @@ export function createCharactersImpl(): CharactersApi {
     // el águila pasa bajo cerca de su casa: sale a la vereda y saluda mirando arriba
     const eagleHome = n.family && flying && !!home && alt < EAGLE_HOME.alt && Math.hypot(p.x - home.x, p.z - home.z) < EAGLE_HOME.dist;
     if (eagleHome && n.state !== 'lookup' && n.hiddenT > 0.3) placeVisible(n, home!.x, home!.z, 2, 35);
+    // mientras vuela no la persiguen: se quedan en su vereda/plaza y saludan hacia arriba
+    if (flying && n.state === 'approach') { n.state = 'wander'; n.slotPos = null; }
     if (flying && (distH < (n.family ? 50 : 28) || eagleHome)) {
       if (n.state !== 'lookup') {
         n.state = 'lookup';
         n.stateT = n.family ? 4 + Math.random() * 2 : 2.5;
         if (!n.family && n.cooldown <= 0) { if (Math.random() < 0.25) trySay(n, 'eagle'); n.cooldown = 25; }
       }
-      if (n.family && n.cooldown <= 0 && trySay(n, 'eagle')) n.cooldown = 8 + Math.random() * 5;
+      if (n.family && n.cooldown <= 0 && trySay(n, 'eagle')) n.cooldown = 22 + Math.random() * 10;
     }
     if (n.family && !flying && (n.state === 'wander' || n.state === 'pause')) {
       const near = n.strollAt && time < n.strollUntil ? 35 : 25;
       // sale a recibirla si ella anda cerca de su casa; si no hay casa, cuando pasa cerca
       const meet = home ? Math.hypot(p.x - home.x, p.z - home.z) < HOME_RANGE.meet && n.meetCooldown <= 0 : false;
-      if ((meet && distH < 160) || (n.cooldown <= 0 && distH < near)) { n.state = 'approach'; n.stateT = 40; n.slotPos = null; }
+      // recién aterrizada: solo se acercan los que están cerca
+      const landed = time - lastFlight < 10;
+      if ((meet && distH < (landed ? LAND_NEAR : 160)) || (n.cooldown <= 0 && distH < (landed ? Math.min(near, LAND_NEAR) : near))) {
+        n.state = 'approach'; n.stateT = 40; n.slotPos = null;
+      }
     }
 
     switch (n.state) {
@@ -447,17 +530,19 @@ export function createCharactersImpl(): CharactersApi {
         n.rig.setAnim(r === 'moving' ? (run ? 'run' : 'walk') : 'idle');
         if (r === 'blocked') n.stuckT += dt; else n.stuckT = 0;
         if (r === 'arrived' || (distH < GREET_DIST + 1.2 && r !== 'moving')) {
-          n.state = 'greet'; n.stateT = 4.5; trySay(n, 'greet');
+          n.state = 'greet'; n.stateT = GREET_TIME; trySay(n, 'greet');
         } else if (n.stuckT > 2 || n.stateT <= 0 || (!homeOf(n) && distH > 30)) {
           n.state = 'wander'; n.cooldown = 6; n.meetCooldown = 30; n.stuckT = 0;
         }
         return;
       }
       case 'greet': {
-        // si la cámara giró y quedó fuera de cuadro, se reacomoda delante de ella
+        // si la cámara orbitó y quedó escondido (detrás de ella, fuera de cuadro o tapado), se reacomoda
         const tg = slotTarget(n);
-        const moved = !inView(n.pos.x, n.pos.y, n.pos.z) && moveToward(n, tg.x, tg.z, n.speed * 1.4, dt, 0.4) === 'moving';
-        if (!moved) face(n, p.x, p.z, dt);
+        const bad = slotCost(n, n.pos.x, n.pos.z) > slotCost(n, tg.x, tg.z) + 6;
+        const moved = (bad || n.reslot) && moveToward(n, tg.x, tg.z, n.speed * 1.4, dt, 0.35) === 'moving';
+        n.reslot = moved;
+        if (!moved) faceGreet(n, dt);
         n.rig.setAnim(moved ? 'walk' : 'wave');
         if (n.pendingLine) trySay(n, n.pendingLine);
         if (distH > 8) n.stateT = Math.min(n.stateT, 0.3);
@@ -507,7 +592,7 @@ export function createCharactersImpl(): CharactersApi {
       road: -1, idx: 0, dir: 1, free: null,
       offset: 2.2 + Math.random() * 2.2,
       speed: (look.build === 'kid' ? 1.0 : 1.25) * (0.85 + Math.random() * 0.3), curSpeed: 0,
-      label: null, portrait: null, lookV: new THREE.Vector3(), bubble: null, bubbleT: 0, pendingLine: null, lastLine: '', animAcc: 0, hiddenT: 0, stuckT: 0,
+      label: null, portrait: null, lookV: new THREE.Vector3(), bubble: null, bubbleT: 0, pendingLine: null, lastLine: '', said: new Map(), reslot: false, animAcc: 0, hiddenT: 0, stuckT: 0,
     };
     if (look.showLabel && look.label) {
       n.label = makeLabel(look.label, look.shirt);
@@ -536,6 +621,7 @@ export function createCharactersImpl(): CharactersApi {
       familyRegistry.length = 0;
       familyRegistry.push(...all.filter((n) => n.family));
       debugNpcs.place = (id, x, z, h) => { const n = npcs.find((q) => q.look.id === id); if (n) { placeAt(n, x, z); n.heading = h ?? 0; n.state = 'pause'; n.stateT = 999; } };
+      debugNpcs.approach = (id) => { const n = npcs.find((q) => q.look.id === id); if (n) { n.state = 'approach'; n.stateT = 40; n.slotPos = null; n.cooldown = 0; } };
       if (import.meta.env.DEV) {
         // solo en dev: para pruebas automáticas en el juego real (el render por software es muy lento)
         (window as unknown as Record<string, unknown>).__chars = { ctx, debug: debugNpcs, step: (dt: number, k: number) => { const pz = debugNpcs.paused; debugNpcs.paused = false; for (let i = 0; i < k; i++) api.update(dt); debugNpcs.paused = pz; } };
@@ -573,6 +659,8 @@ export function createCharactersImpl(): CharactersApi {
       frustum.setFromProjectionMatrix(projM);
       const p = playerPos();
       const cam = ctx.camera.position;
+      const flyingNow = playerFlying();
+      if (flyingNow) lastFlight = time;
 
       for (const n of npcs) {
         if (n.introPending && n.strollAt) {
@@ -597,7 +685,7 @@ export function createCharactersImpl(): CharactersApi {
             const r = 30 + Math.random() * 8;
             const x = p.x + Math.sin(dir) * r, z = p.z + Math.cos(dir) * r;
             if (!blocked(x, z) && !inView(x, ground(x, z), z)) n.pos.set(x, ground(x, z), z);
-          } else if (n.state !== 'approach' && (distH > FAMILY_RANGE.respawnFar || (distH > FAMILY_RANGE.max && n.hiddenT > 2))) {
+          } else if (!flyingNow && n.state !== 'approach' && (distH > FAMILY_RANGE.respawnFar || (distH > FAMILY_RANGE.max && n.hiddenT > 2))) {
             respawnAround(n, p.x, p.z, FAMILY_RANGE.spawnMin, FAMILY_RANGE.spawnMax);
             continue;
           }
@@ -678,6 +766,7 @@ export function createCharactersImpl(): CharactersApi {
           n.bubble.scale.set((h * img.width) / img.height, h, 1);
           n.bubble.position.y = n.rig.topY + 0.14;
           n.bubble.material.opacity = Math.min(1, n.bubbleT * 2);
+          clampBubble(n.bubble);
           if (n.bubbleT <= 0) { root.remove(n.bubble); disposeSprite(n.bubble); n.bubble = null; }
         }
       }
