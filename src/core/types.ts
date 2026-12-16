@@ -31,6 +31,8 @@ export interface WorldApi {
   waterLevel?: number;
   /** true si (x,z) es agua (río, dársenas). Opcional. */
   isWater?(x: number, z: number): boolean;
+  /** Altura (y) de lo sólido BAJO en (x,z): autos, bancos, faroles, monumento, cercos (hasta ~3,5 m). No cuenta copas ni techos. Sin obstáculo devuelve el suelo. Opcional. */
+  lowObstacleHeight?(x: number, z: number): number;
   roads: RoadPath[];
   landmarks: Landmark[];
 }
