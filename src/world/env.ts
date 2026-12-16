@@ -5,8 +5,8 @@ import { Sky } from 'three/examples/jsm/objects/Sky.js';
 export interface Environment { sky: Sky; sun: THREE.DirectionalLight; hemi: THREE.HemisphereLight; sunDir: THREE.Vector3; update(focus: THREE.Vector3, camera: THREE.Camera): void; }
 
 export function createEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRenderer, quality: 'low' | 'high'): Environment {
-  // Tarde de diciembre en San Isidro: sol al oeste-noroeste, ~24° de altura.
-  const elevation = 24 * Math.PI / 180, azimuth = -68 * Math.PI / 180; // desde el norte (-Z), negativo = hacia el oeste
+  // Tarde luminosa de diciembre en San Isidro: sol al oeste-noroeste, ~38° de altura.
+  const elevation = 38 * Math.PI / 180, azimuth = -68 * Math.PI / 180; // desde el norte (-Z), negativo = hacia el oeste
   const sunDir = new THREE.Vector3(Math.sin(azimuth) * Math.cos(elevation), Math.sin(elevation), -Math.cos(azimuth) * Math.cos(elevation)).normalize();
 
   const sky = new Sky();
@@ -19,7 +19,7 @@ export function createEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRende
   sky.renderOrder = -10;
   scene.add(sky);
 
-  renderer.toneMappingExposure = 0.62;
+  renderer.toneMappingExposure = 1.0;
 
   // Entorno PBR a partir del cielo
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -32,7 +32,7 @@ export function createEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRende
   groundEnv.position.y = -5; envScene.add(groundEnv);
   const rt = pmrem.fromScene(envScene, 0.02, 1, 2000);
   scene.environment = rt.texture;
-  scene.environmentIntensity = 0.55;
+  scene.environmentIntensity = 0.85;
   pmrem.dispose();
 
   // Neblina: color del horizonte
@@ -40,7 +40,7 @@ export function createEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRende
   scene.fog = new THREE.FogExp2(haze, quality === 'high' ? 0.000105 : 0.00016);
   scene.background = haze.clone();
 
-  const sun = new THREE.DirectionalLight('#fff1dc', 2.6);
+  const sun = new THREE.DirectionalLight('#fff4e2', 2.4);
   sun.position.copy(sunDir).multiplyScalar(400);
   sun.castShadow = renderer.shadowMap.enabled;
   if (sun.castShadow) {
@@ -50,10 +50,11 @@ export function createEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRende
     const c = sun.shadow.camera;
     c.left = -S; c.right = S; c.top = S; c.bottom = -S; c.near = 1; c.far = 1200;
     sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.6;
-    sun.shadow.radius = 3;
+    sun.shadow.radius = 5;
+    (sun.shadow as THREE.LightShadow & { intensity: number }).intensity = 0.7; // sombras más claras
   }
   scene.add(sun, sun.target);
-  const hemi = new THREE.HemisphereLight('#cfe0f5', '#5d5a45', 0.5);
+  const hemi = new THREE.HemisphereLight('#e4eefc', '#8f8a6a', 1.25);
   scene.add(hemi);
 
   const tmp = new THREE.Vector3();

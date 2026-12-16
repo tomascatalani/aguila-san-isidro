@@ -1,24 +1,29 @@
 // Mundo de San Isidro: suelo satelital con elevación, edificios OSM + relleno, calles, árboles, hitos, cielo.
+// Opcional: Google Photorealistic 3D Tiles al volar alto (modo 'hybrid'). Las alturas SIEMPRE salen de los datos horneados.
 import * as THREE from 'three';
 import type { GameContext, Landmark, RoadPath, WorldApi } from '../core/types';
-import { HeightField, SolidIndex, loadJson, makeSolid, DATA_URL, type ChunkData, type Meta } from './data';
+import { HeightField, SolidIndex, loadJson, makeSolid, pointInRing, DATA_URL, type ChunkData, type Meta } from './data';
 import { SatelliteTerrain } from './terrain';
-import { buildBuildings, buildRoads, buildSmallWater, buildTrees, type Materials, type TreeSet } from './chunkbuild';
-import { buildCathedral, buildBoats } from './landmarks';
+import { buildBuildings, buildGreens, buildRoads, buildSmallWater, buildTrees, crownSize, treeHash, treeTrunkH, type Materials, type TreeSet } from './chunkbuild';
+import { buildCathedral, buildBoats, buildPlazaFurniture, buildHome, HOME_COLORS } from './landmarks';
 import { createEnvironment, type Environment } from './env';
 import * as T from './textures';
 import { GoogleTiles } from './google';
 import { CESIUM_ION_TOKEN } from '../core/config';
 
-const WALK_W: Record<string, number> = { primary: 14, secondary: 11, tertiary: 9, unclassified: 7, residential: 7.5, living_street: 5, service: 4, pedestrian: 5, footway: 2, path: 1.6, cycleway: 2, track: 3, steps: 2 };
-
 interface ChunkState {
   key: string; cx: number; cz: number;
-  data?: ChunkData; loading?: boolean;
-  built?: boolean; group?: THREE.Group; trees?: TreeSet | null;
+  data?: ChunkData; loading?: boolean; crowns?: boolean;
+  built?: boolean; group?: THREE.Group; trees?: TreeSet | null; greens?: THREE.Mesh[]; roadMeshes?: THREE.Mesh[]; detail?: THREE.Mesh[];
 }
 
-export interface WorldDebug { terrain: SatelliteTerrain; chunks: Map<string, ChunkState>; env: Environment; meta: Meta; google: GoogleTiles | null; mode(): 'google' | 'osm'; }
+export interface WorldDebug {
+  terrain: SatelliteTerrain; chunks: Map<string, ChunkState>; env: Environment; meta: Meta; google: GoogleTiles | null;
+  mode(): 'google' | 'osm'; tilesMode: string;
+}
+
+/** Altura elipsoidal aproximada del suelo de Plaza Mitre = altura horneada + ondulación del geoide medida (~11.7 m). */
+const GEOID_N = 11.7;
 
 class World implements WorldApi {
   roads: RoadPath[] = [];
@@ -33,6 +38,7 @@ class World implements WorldApi {
   private env!: Environment;
   private mats!: Materials;
   private root = new THREE.Group();
+  private osmRoot = new THREE.Group();
   private water!: THREE.Mesh;
   private waterNormal!: THREE.Texture;
   private time = 0;
@@ -40,20 +46,23 @@ class World implements WorldApi {
   /** y del terreno horneado que se resta para que el suelo de Plaza Mitre quede en y=0 */
   private yOffset = 0;
   private waterY = 0;
-  private osmRoot = new THREE.Group();
+  private low = false;
+  private homes: { center: { x: number; z: number }; update(t: number): void }[] = [];
+  // copas de árboles: grilla de 4 m con la altura del tope (para surfaceHeight)
+  private crownTop = new Map<number, number>();
+  // Google 3D Tiles
   private google: GoogleTiles | null = null;
-  /** true mientras se muestran las teselas de Google (y las alturas salen de ellas) */
-  private googleActive = false;
-  private googleReady = false;
   private tilesMode: 'google' | 'hybrid' | 'osm' = 'osm';
-  private alignT = 0;
+  private googleActive = false;
   private googleT = 0;
-  private roadMask: Uint8Array | null = null;
-  private alignSamples: { x: number; z: number; ground: number }[] = [];
+  private googleFrame = 0;
+  private fade = { phase: 0, t: 0, target: false }; // 0 nada, 1 cerrando niebla, 2 abriendo
+  private baseFog = 0.0001;
 
   async init(ctx: GameContext): Promise<void> {
     this.ctx = ctx;
     const q = ctx.quality;
+    this.low = q === 'low';
     this.root.name = 'world';
     ctx.scene.add(this.root);
     const [meta, hbuf, roads] = await Promise.all([
@@ -62,7 +71,7 @@ class World implements WorldApi {
       loadJson<{ kind: string; p: number[] }[]>('roads.json'),
     ]);
     this.meta = meta;
-    this.hf = new HeightField(meta.height, hbuf);
+    this.hf = new HeightField(meta.height, hbuf, meta.waterY);
     this.roads = roads.map((r) => { const points = []; for (let i = 0; i < r.p.length; i += 2) points.push({ x: r.p[i], z: r.p[i + 1] }); return { kind: r.kind, points }; });
     this.landmarks = meta.landmarks.map((l) => ({ ...l }));
     const plaza0 = this.landmarks.find((l) => l.id === 'plaza-mitre') ?? { x: 0, z: 0 };
@@ -73,10 +82,11 @@ class World implements WorldApi {
     this.osmRoot.name = 'osm-world';
 
     this.env = createEnvironment(ctx.scene, ctx.renderer, q);
+    this.baseFog = (ctx.scene.fog as THREE.FogExp2).density;
     this.mats = this.makeMaterials();
-    const aniso = Math.min(ctx.renderer.capabilities.getMaxAnisotropy(), q === 'high' ? 8 : 4);
+    const aniso = Math.min(ctx.renderer.capabilities.getMaxAnisotropy(), this.low ? 4 : 8);
     this.terrain = new SatelliteTerrain((x, z) => this.groundHeight(x, z), {
-      maxZoom: q === 'high' ? 19 : 18, radius: q === 'high' ? 7000 : 5000, lodFactor: q === 'high' ? 1.3 : 1.1, segments: q === 'high' ? 32 : 16, maxTextures: q === 'high' ? 400 : 220,
+      maxZoom: this.low ? 18 : 19, radius: this.low ? 3000 : 6500, lodFactor: this.low ? 0.8 : 1.1, segments: this.low ? 16 : 32, maxTextures: this.low ? 160 : 400,
     }, aniso);
     this.osmRoot.add(this.terrain.group);
     this.makeWater();
@@ -87,9 +97,28 @@ class World implements WorldApi {
     const c = buildCathedral(meta.cathedral?.ring ?? null, cat, plaza.x, plaza.z, (x, z) => this.groundHeight(x, z), q);
     this.osmRoot.add(c.group);
     for (const s of c.solids) this.solids.add(makeSolid(s.ring, s.top));
+    // el hito de la Catedral va en el atrio (frente a la puerta), no dentro de la nave
+    cat.x = Math.round(c.front.x * 10) / 10; cat.z = Math.round(c.front.z * 10) / 10;
+    // casas de la familia: casita del color de cada uno, con banderín e ícono flotante
+    for (const l of this.landmarks) {
+      const color = HOME_COLORS[l.id];
+      if (!color) continue;
+      const m = meta.landmarks.find((q) => q.id === l.id) as { fx?: number; fz?: number } | undefined;
+      const h = buildHome(l.x, l.z, m?.fx ?? 0, m?.fz ?? 1, color, (x, z) => this.bakedGround(x, z));
+      this.osmRoot.add(h.group);
+      this.solids.add(makeSolid(h.ring, h.top));
+      this.homes.push(h);
+      (l as Landmark & { color?: string }).color = color;
+    }
+    // Plaza Mitre amueblada
+    if (meta.plaza?.ring) {
+      const ring = meta.plaza.ring;
+      const paths = this.roads.filter((r) => ['footway', 'path', 'pedestrian'].includes(r.kind) && r.points.some((p) => pointInRing(p.x, p.z, ring))).map((r) => r.points);
+      this.osmRoot.add(buildPlazaFurniture(ring, paths, (x, z) => this.groundHeight(x, z), (x, z) => pointInRing(x, z, ring), q));
+    }
     // Veleros en el río frente al puerto
     const puerto = this.landmarks.find((l) => l.id === 'puerto');
-    if (puerto) this.osmRoot.add(buildBoats(puerto.x, puerto.z, this.waterY, (x, z) => this.groundHeight(x, z) < this.waterY - 0.8, q === 'high' ? 40 : 18));
+    if (puerto) this.osmRoot.add(buildBoats(puerto.x, puerto.z, this.waterY, (x, z) => this.groundHeight(x, z) < this.waterY - 0.8, this.low ? 14 : 40));
 
     this.addAttribution(ctx.uiRoot);
 
@@ -101,92 +130,102 @@ class World implements WorldApi {
     const near = [...this.chunks.values()].filter((ch) => Math.min(Math.hypot(ch.cx, ch.cz), Math.hypot(ch.cx - cat.x, ch.cz - cat.z)) < 900);
     await Promise.all(near.map((ch) => this.loadChunk(ch)));
     for (const ch of near) this.buildChunk(ch);
-    this.buildRoadMask();
-    // Modo fotorrealista (opcional): ?tiles=osm en la URL lo fuerza apagado
-    // Modo de teselas: 'hybrid' (default con token: Google al volar alto, satélite+OSM a pie), 'google', 'osm'.
+
+    // Teselas: ?tiles=osm|google|hybrid. Por defecto: 'hybrid' en PC con token, 'osm' en tablets/celulares.
     const force = new URLSearchParams(location.search).get('tiles');
-    this.tilesMode = !CESIUM_ION_TOKEN || force === 'osm' ? 'osm' : force === 'google' ? 'google' : 'hybrid';
+    this.tilesMode = !CESIUM_ION_TOKEN || force === 'osm' ? 'osm'
+      : force === 'google' ? 'google' : force === 'hybrid' ? 'hybrid' : this.low ? 'osm' : 'hybrid';
     if (this.tilesMode !== 'osm') {
       try {
-        this.google = new GoogleTiles(CESIUM_ION_TOKEN, ctx.camera, ctx.renderer, q, ctx.uiRoot, this.yOffset + 16);
+        this.google = new GoogleTiles(CESIUM_ION_TOKEN, ctx.camera, ctx.renderer, q, ctx.uiRoot, this.yOffset + GEOID_N);
         this.google.setVisible(false);
         this.root.add(this.google.root);
-        // muestras para alinear: puntos de calles cerca de Plaza Mitre
-        for (const r of this.roads) {
-          if (!['residential', 'tertiary', 'secondary', 'primary'].includes(r.kind)) continue;
-          for (const p of r.points) if (Math.hypot(p.x - plaza0.x, p.z - plaza0.z) < 250 && this.alignSamples.length < 24) this.alignSamples.push({ x: p.x, z: p.z, ground: this.groundHeight(p.x, p.z) });
-        }
-      } catch (e) { console.warn('3D Tiles no disponibles, uso satélite + OSM', e); this.google = null; }
+      } catch (e) { console.warn('3D Tiles no disponibles, uso satélite + OSM', e); this.google = null; this.tilesMode = 'osm'; }
     }
-    this.debug = { terrain: this.terrain, chunks: this.chunks, env: this.env, meta, google: this.google, mode: () => (this.googleActive ? 'google' : 'osm') };
-    (this.debug as WorldDebug & { tilesMode: string }).tilesMode = this.tilesMode;
+    this.debug = { terrain: this.terrain, chunks: this.chunks, env: this.env, meta, google: this.google, mode: () => (this.googleActive ? 'google' : 'osm'), tilesMode: this.tilesMode };
   }
 
-  /** Máscara (celdas de 2 m) de calles/veredas: ahí nunca hay bloqueo en modo Google. */
-  private buildRoadMask() {
-    const e = this.meta.ext; const W = Math.ceil((e.x1 - e.x0) / 2), H = Math.ceil((e.z1 - e.z0) / 2);
-    const m = new Uint8Array(W * H);
-    for (const r of this.roads) {
-      const half = (WALK_W[r.kind] ?? 3) / 2 + (r.kind === 'footway' || r.kind === 'path' ? 0.5 : 2.5);
-      for (let i = 0; i + 1 < r.points.length; i++) {
-        const a = r.points[i], b = r.points[i + 1]; const L = Math.hypot(b.x - a.x, b.z - a.z);
-        for (let s = 0; s <= L; s += 1.5) {
-          const x = a.x + ((b.x - a.x) * s) / (L || 1), z = a.z + ((b.z - a.z) * s) / (L || 1);
-          for (let dz = -half; dz <= half; dz += 2) for (let dx = -half; dx <= half; dx += 2) {
-            if (dx * dx + dz * dz > half * half) continue;
-            const ix = Math.floor((x + dx - e.x0) / 2), iz = Math.floor((z + dz - e.z0) / 2);
-            if (ix >= 0 && iz >= 0 && ix < W && iz < H) m[iz * W + ix] = 1;
-          }
-        }
-      }
-    }
-    this.roadMask = m;
-  }
-  private onRoad(x: number, z: number) {
-    const e = this.meta.ext; const W = Math.ceil((e.x1 - e.x0) / 2);
-    const ix = Math.floor((x - e.x0) / 2), iz = Math.floor((z - e.z0) / 2);
-    if (!this.roadMask || ix < 0 || iz < 0 || ix >= W || x > e.x1 || z > e.z1) return false;
-    return this.roadMask[iz * W + ix] === 1;
-  }
-
+  // ---------------- Google 3D Tiles ----------------
   private updateGoogle(dt: number, camH: number) {
     const g = this.google; if (!g) return;
-    g.update(dt);
-    this.googleT += dt; this.alignT += dt;
-    // alineación vertical: primero cada 0.5 s hasta lograrla; después se refina cada 4 s mientras cargan teselas finas
-    if (g.loadedModels > 0 && this.alignT > (g.aligned ? 4 : 0.5) && this.googleT < 180) {
-      this.alignT = 0;
-      const plaza = this.landmarks.find((l) => l.id === 'plaza-mitre')!;
+    if (!this.googleT) this.googleT = performance.now();
+    const high = this.tilesMode === 'google' || camH > 60;
+    // a pie / vuelo bajo con Google oculto: no se actualizan teselas (CPU libre). Mientras está oculto pero alto: 1 de cada 3 cuadros.
+    if (this.googleActive || (high && (++this.googleFrame % 3 === 0))) g.update(dt);
+    const st = (g.tiles as unknown as { stats: { downloading: number; parsing: number } }).stats;
+    const settled = g.loadedModels > 20 && st.downloading + st.parsing < 12;
+    // alineación vertical: UNA sola vez, con teselas ya asentadas cerca de la cámara; después queda congelada
+    if (!g.aligned && settled && high) {
       const cam = this.ctx.camera.position;
-      if (!g.aligned || Math.hypot(cam.x - plaza.x, cam.z - plaza.z) < 2500) g.tryAlign(this.alignSamples);
+      const samples: { x: number; z: number; ground: number }[] = [];
+      for (const r of this.roads) {
+        if (!['residential', 'tertiary', 'secondary', 'primary'].includes(r.kind)) continue;
+        for (const p of r.points) if (samples.length < 30 && Math.hypot(p.x - cam.x, p.z - cam.z) < 500) samples.push({ x: p.x, z: p.z, ground: this.bakedGround(p.x, p.z) });
+      }
+      g.alignOnce(samples);
     }
-    if (g.aligned && !this.googleReady) { this.googleReady = true; console.info(`Mundo: Google Photorealistic 3D Tiles listas (modo ${this.tilesMode})`); }
-    // sin progreso: abandonamos y queda satélite + OSM
-    if (!this.googleReady && (this.googleT > 120 || (g.errors > 5 && g.loadedModels === 0))) {
+    if (!g.aligned && g.loadedModels === 0 && (performance.now() - this.googleT > 120000 || g.errors > 5)) {
       console.warn('3D Tiles: sin carga útil, quedo en satélite + OSM');
       g.dispose(); this.google = null; this.debug.google = null; this.tilesMode = 'osm';
       return;
     }
-    // híbrido: Google cuando la cámara vuela alto, OSM a pie (con histéresis)
-    const want = this.googleReady && (this.tilesMode === 'google' || camH > (this.googleActive ? 35 : 55));
-    if (want !== this.googleActive) {
-      this.googleActive = want;
-      g.setVisible(want); this.osmRoot.visible = !want;
+    // híbrido con histéresis alta; si Google no está asentado, quedamos en OSM
+    const want = this.tilesMode === 'google' ? g.aligned : (g.aligned && (this.googleActive ? camH > 60 : camH > 90 && settled));
+    if (want !== this.googleActive && this.fade.phase === 0) this.fade = { phase: 1, t: 0, target: want };
+    this.stepFade(dt);
+  }
+
+  /** Transición con niebla: se cierra 0.6 s, se cambia de mundo, se abre 0.6 s. */
+  private stepFade(dt: number) {
+    const f = this.fade; if (!f.phase) return;
+    const fog = this.ctx.scene.fog as THREE.FogExp2;
+    f.t += dt / 0.6;
+    const k = Math.min(1, f.t);
+    const dense = this.baseFog * 40;
+    if (f.phase === 1) {
+      fog.density = this.baseFog + (dense - this.baseFog) * k * k;
+      if (k >= 1) {
+        this.googleActive = f.target;
+        this.google?.setVisible(f.target);
+        this.osmRoot.visible = !f.target;
+        f.phase = 2; f.t = 0;
+      }
+    } else {
+      fog.density = dense + (this.baseFog - dense) * (1 - (1 - k) * (1 - k));
+      if (k >= 1) { fog.density = this.baseFog; f.phase = 0; }
     }
   }
 
-  private addRiverLandmark() {
-    // punto sobre el Río de la Plata: desde el puerto hacia el este hasta encontrar agua
-    const p = this.landmarks.find((l) => l.id === 'puerto') ?? { x: 500, z: -1100 };
-    for (let d = 0; d < 3000; d += 20) {
-      if (this.groundHeight(p.x + d, p.z) < this.waterY - 1) { this.landmarks.push({ id: 'rio', name: 'Río de la Plata', x: Math.round(p.x + d + 150), z: Math.round(p.z) }); return; }
+  /** Orilla: punto en tierra a <15 m del agua, el más cercano a (x,z). */
+  private shoreNear(x: number, z: number, maxR = 2500): { x: number; z: number } | null {
+    for (let r = 0; r <= maxR; r += 10) {
+      const n = Math.max(8, Math.round((2 * Math.PI * r) / 10));
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * Math.PI * 2, px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r;
+        if (this.bakedGround(px, pz) < this.waterY + 0.3) continue;
+        for (let j = 0; j < 8; j++) {
+          const b = (j / 8) * Math.PI * 2;
+          if (this.bakedGround(px + Math.cos(b) * 15, pz + Math.sin(b) * 15) < this.waterY - 0.5) return { x: Math.round(px), z: Math.round(pz) };
+        }
+      }
     }
+    return null;
+  }
+
+  private addRiverLandmark() {
+    // puerto y río: en la orilla, con agua a la vista
+    const p = this.landmarks.find((l) => l.id === 'puerto');
+    if (p) { const s = this.shoreNear(p.x, p.z, 800); if (s) { p.x = s.x; p.z = s.z; } }
+    const tr = this.landmarks.find((l) => l.id === 'paseo-tranvias') ?? p ?? { x: 500, z: -500 };
+    const s = this.shoreNear(tr.x, tr.z);
+    if (s) this.landmarks.push({ id: 'rio', name: 'Río de la Plata', x: s.x, z: s.z });
   }
 
   private makeMaterials(): Materials {
     const std = (o: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial(o);
-    const road = (map: THREE.Texture, extra: THREE.MeshStandardMaterialParameters = {}) => std({ map, roughness: 0.92, depthWrite: false, ...extra });
+    const road = (map: THREE.Texture | null, extra: THREE.MeshStandardMaterialParameters = {}) => std({ map, roughness: 0.95, envMapIntensity: 0.35, depthWrite: false, ...extra });
     const facH = T.facadeTexture('house'), facB = T.facadeTexture('building');
+    const grassTex = T.grassTexture();
     return {
       wallHouse: std({ map: facH, vertexColors: true, roughness: 0.88 }),
       wallBuilding: std({ map: facB, vertexColors: true, roughness: 0.75, metalness: 0.05 }),
@@ -195,24 +234,29 @@ class World implements WorldApi {
       asphalt: road(T.asphaltTexture(false)),
       asphaltMarked: road(T.asphaltTexture(true)),
       sidewalk: road(T.sidewalkTexture()),
-      path: road(T.sidewalkTexture(), { color: '#c9b79b' }),
+      path: road(T.sidewalkTexture(), { color: '#d9c7a6' }),
       rail: road(T.ballastTexture()),
+      roadLow: road(null, { vertexColors: true }),
+      grass: road(grassTex, { envMapIntensity: 0.5 }),
+      paving: road(T.sidewalkTexture(), { color: '#e6dfd2' }),
+      greenLow: road(null, { vertexColors: true }),
+      detail: std({ vertexColors: true, roughness: 0.8 }),
       pool: std({ color: '#3fb4d0', roughness: 0.05, metalness: 0.1, depthWrite: false, envMapIntensity: 1.2 }),
-      pond: std({ color: '#4c5a48', roughness: 0.08, depthWrite: false }),
-      trunk: std({ color: '#4a3a2c', roughness: 1 }),
-      crown: std({ map: T.leafTexture(), vertexColors: true, roughness: 0.92 }),
+      pond: std({ color: '#3d7fae', roughness: 0.15, depthWrite: false }),
+      trunk: std({ color: '#5a4636', roughness: 1 }),
+      crown: std({ map: T.leafTexture(), vertexColors: true, roughness: 0.9, envMapIntensity: 0.6 }),
     };
   }
 
   private makeWater() {
     this.waterNormal = T.waterNormalTexture();
-    this.waterNormal.repeat.set(600, 600);
+    this.waterNormal.repeat.set(2200, 2200);
     const mat = new THREE.MeshStandardMaterial({
-      color: '#7a6f58', roughness: 0.12, metalness: 0.0, normalMap: this.waterNormal, normalScale: new THREE.Vector2(0.35, 0.35), envMapIntensity: 1.4,
+      color: '#2f6f9e', roughness: 0.3, metalness: 0.0, normalMap: this.waterNormal, normalScale: new THREE.Vector2(0.18, 0.18), envMapIntensity: 0.6,
     });
     this.water = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000).rotateX(-Math.PI / 2), mat);
     this.water.position.y = this.waterY;
-    this.water.receiveShadow = true;
+    this.water.receiveShadow = !this.low;
     this.water.name = 'rio';
     this.osmRoot.add(this.water);
   }
@@ -230,20 +274,45 @@ class World implements WorldApi {
     c.loading = true; this.loadingCount++;
     try {
       c.data = await loadJson<ChunkData>(`chunks/${c.key}.json`);
+      this.addCrowns(c);
     } catch (e) { console.warn(e); } finally { c.loading = false; this.loadingCount--; }
+  }
+
+  /** Publica las copas del chunk en la grilla de alturas (el águila y la cámara pasan por encima). */
+  private addCrowns(c: ChunkState) {
+    if (!c.data || c.crowns) return;
+    c.crowns = true;
+    const t = c.data.t; const n = Math.floor(t.length / 4);
+    for (let i = 0; i < n; i++) {
+      const x = t[i * 4], z = t[i * 4 + 1], h = t[i * 4 + 2], sp = t[i * 4 + 3];
+      if (this.low && !(i % 2 === 0 || h > 13)) continue; // mismos árboles que se dibujan
+      const trunkH = treeTrunkH(h, sp, x, z);
+      const { cw, ch } = sp === 3 ? { cw: h * 0.38, ch: h - trunkH } : crownSize(h, sp, trunkH, treeHash(x, z));
+      const top = this.bakedGround(x, z) + (sp === 3 ? h : trunkH - ch * 0.12 + ch);
+      const rad = cw * 0.42;
+      for (let gx = Math.floor((x - rad) / 4); gx <= Math.floor((x + rad) / 4); gx++)
+        for (let gz = Math.floor((z - rad) / 4); gz <= Math.floor((z + rad) / 4); gz++) {
+          const k = (gx + 4096) * 8192 + (gz + 4096);
+          const cur = this.crownTop.get(k);
+          if (cur === undefined || cur < top) this.crownTop.set(k, top);
+        }
+    }
   }
 
   private buildChunk(c: ChunkState) {
     if (!c.data || c.built) return;
-    const q = this.ctx.quality;
+    const low = this.low;
     const g = new THREE.Group(); g.name = 'chunk ' + c.key;
-    const gh = (x: number, z: number) => this.groundHeight(x, z);
-    const b = buildBuildings(c.data.b, gh, this.mats, () => false);
-    for (const m of b.meshes) { m.castShadow = this.ctx.renderer.shadowMap.enabled; g.add(m); }
+    const gh = (x: number, z: number) => this.bakedGround(x, z);
+    const b = buildBuildings(c.data.b, gh, this.mats, (x, z) => this.homes.some((h) => Math.hypot(h.center.x - x, h.center.z - z) < 11), low);
+    for (const m of b.meshes) { m.castShadow = this.ctx.renderer.shadowMap.enabled; m.receiveShadow = !low; g.add(m); }
     for (const s of b.solids) this.solids.add(makeSolid(s.ring, s.top, s.ridge));
-    for (const m of buildRoads(c.data.r, this.meta.kinds, gh, this.mats, true)) g.add(m);
-    for (const m of buildSmallWater(c.data.w, gh, this.mats)) g.add(m);
-    c.trees = buildTrees(c.data.t, gh, this.mats, q === 'high' ? 1 : 2, q === 'high' && this.ctx.renderer.shadowMap.enabled);
+    c.roadMeshes = [...buildRoads(c.data.r, this.meta.kinds, gh, this.mats, true, low), ...buildSmallWater(c.data.w, gh, this.mats)];
+    for (const m of c.roadMeshes) g.add(m);
+    c.detail = b.meshes.filter((m) => m.userData.near);
+    c.greens = buildGreens(c.data.g ?? [], gh, this.mats, low);
+    for (const m of c.greens) g.add(m);
+    c.trees = buildTrees(c.data.t, gh, this.mats, low ? 2 : 1, !low && this.ctx.renderer.shadowMap.enabled);
     if (c.trees) g.add(c.trees.group);
     this.osmRoot.add(g);
     c.group = g; c.built = true;
@@ -252,29 +321,40 @@ class World implements WorldApi {
   update(dt: number, focus: THREE.Vector3): void {
     this.time += dt;
     const cam = this.ctx.camera;
-    const camH = cam.position.y - this.groundHeight(cam.position.x, cam.position.z);
+    const camH = cam.position.y - this.bakedGround(cam.position.x, cam.position.z);
     this.updateGoogle(dt, camH);
-    if (!this.googleActive || this.tilesMode === 'hybrid') this.terrain.update(cam.position, camH);
+    if (this.osmRoot.visible) this.terrain.update(cam.position, camH);
     this.env.update(focus, cam);
     this.waterNormal.offset.set(this.time * 0.004, this.time * 0.0025);
+    for (const h of this.homes) h.update(this.time);
+    this.terrain.plainRadius = camH < 25 ? (this.low ? 200 : 300) : 0;
 
     // carga progresiva: datos de los chunks más cercanos sin cargar
     const list = [...this.chunks.values()].sort((a, b) => Math.hypot(a.cx - focus.x, a.cz - focus.z) - Math.hypot(b.cx - focus.x, b.cz - focus.z));
     let n = 0;
     for (const c of list) { if (!c.data && !c.loading && this.loadingCount < 4) { void this.loadChunk(c); if (++n >= 2) break; } }
+    if (!this.osmRoot.visible) return;
     // construir con presupuesto de tiempo
     const t0 = performance.now();
     for (const c of list) {
-      if (c.data && !c.built) { this.buildChunk(c); if (performance.now() - t0 > 8) break; }
+      if (c.data && !c.built) { this.buildChunk(c); if (performance.now() - t0 > (this.low ? 5 : 8)) break; }
     }
-    // LOD de árboles por distancia a la cámara
-    const hiDist = this.ctx.quality === 'high' ? 450 : 300, maxDist = this.ctx.quality === 'high' ? 3200 : 1600;
+    // visibilidad por distancia (chunks, árboles, pasto a baja altura)
+    const low = this.low;
+    const chunkMax = low ? 1300 : 5000;
+    const hiDist = low ? 200 : 400, treeMax = low ? 950 : 2600;
+    const greensOn = camH < 30;
     for (const c of list) {
+      if (!c.group) continue;
+      const d = Math.max(0, Math.hypot(c.cx - cam.position.x, c.cz - cam.position.z) - 250);
+      c.group.visible = d < chunkMax;
+      if (c.roadMeshes) for (const m of c.roadMeshes) m.visible = d < (low ? 600 : 1200);
+      if (c.detail) for (const m of c.detail) m.visible = d < (low ? 200 : 450);
+      if (c.greens) for (const m of c.greens) m.visible = greensOn && d < 600;
       if (!c.trees) continue;
-      const d = Math.hypot(c.cx - cam.position.x, c.cz - cam.position.z);
-      c.trees.group.visible = d < maxDist;
+      c.trees.group.visible = d < treeMax;
       c.trees.hi[0].visible = d < hiDist;
-      c.trees.hi[1].visible = d < hiDist * 1.5; // troncos
+      c.trees.hi[1].visible = d < hiDist * 1.2; // troncos
       for (const m of c.trees.lo) m.visible = d >= hiDist;
     }
   }
@@ -285,31 +365,19 @@ class World implements WorldApi {
   }
 
   groundHeight(x: number, z: number): number {
-    const b = this.bakedGround(x, z);
-    if (this.googleActive && this.google) {
-      const s = this.google.surface(x, z);
-      if (s !== null && s - b < 2.5 && s - b > -4) return s;
-    }
-    return b;
+    return this.bakedGround(x, z);
   }
 
   surfaceHeight(x: number, z: number): number {
-    if (this.googleActive && this.google) {
-      const s = this.google.surface(x, z);
-      if (s !== null) return Math.max(s, this.waterY);
-    }
-    const g = this.groundHeight(x, z);
+    let h = this.bakedGround(x, z);
     const s = this.solids.find(x, z);
-    if (!s) return g;
-    return Math.max(g, s.top + s.ridge * 0.5);
+    if (s) h = Math.max(h, s.top + s.ridge * 0.5);
+    const ct = this.crownTop.get((Math.floor(x / 4) + 4096) * 8192 + (Math.floor(z / 4) + 4096));
+    if (ct !== undefined && ct > h) h = ct;
+    return Math.max(h, this.waterY);
   }
 
   isBlocked(x: number, z: number): boolean {
-    if (this.googleActive && this.google) {
-      if (this.onRoad(x, z)) return false;
-      const s = this.google.surface(x, z);
-      if (s !== null) return s - this.bakedGround(x, z) > 2.5;
-    }
     return this.solids.find(x, z) !== null;
   }
 }

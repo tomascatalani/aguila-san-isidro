@@ -9,10 +9,11 @@ export interface Meta {
   height: { x0: number; z0: number; step: number; nx: number; nz: number; file: string; scale: number };
   landmarks: { id: string; name: string; x: number; z: number }[];
   cathedral: { ring: number[] } | null;
+  plaza?: { ring: number[] } | null;
 }
 /** [h, minH, kind, roof, x0, z0, x1, z1, ...] */
 export type BuildingRec = number[];
-export interface ChunkData { b: BuildingRec[]; r: number[][]; w: number[][]; t: number[] }
+export interface ChunkData { b: BuildingRec[]; r: number[][]; w: number[][]; t: number[]; g?: number[][] }
 
 export const DATA_URL = `${import.meta.env.BASE_URL}data/`;
 
@@ -24,9 +25,19 @@ export async function loadJson<T>(file: string): Promise<T> {
 
 export class HeightField {
   private h: Int16Array;
-  constructor(private m: Meta['height'], buf: ArrayBuffer) { this.h = new Int16Array(buf); }
+  private coastTop = Infinity; private coastBot = Infinity; private waterLow = -30;
+  constructor(private m: Meta['height'], buf: ArrayBuffer, waterY = 0.5) {
+    this.h = new Int16Array(buf);
+    this.waterLow = waterY - 3;
+    // posición de la costa en la primera y última fila: fuera de la grilla la costa sigue en diagonal (NO-SE)
+    const firstWater = (j: number) => { for (let i = 0; i < m.nx; i++) if (this.h[j * m.nx + i] * m.scale < waterY) return m.x0 + i * m.step; return Infinity; };
+    this.coastTop = firstWater(0); this.coastBot = firstWater(m.nz - 1);
+  }
   sample(x: number, z: number): number {
     const m = this.m;
+    const zTop = m.z0, zBot = m.z0 + (m.nz - 1) * m.step;
+    if (z < zTop && x > this.coastTop - (zTop - z) * 0.8) return this.waterLow;
+    if (z > zBot && x > this.coastBot + (z - zBot) * 0.8) return this.waterLow;
     const fx = Math.max(0, Math.min(m.nx - 1.001, (x - m.x0) / m.step));
     const fz = Math.max(0, Math.min(m.nz - 1.001, (z - m.z0) / m.step));
     const i = fx | 0, j = fz | 0, u = fx - i, v = fz - j;

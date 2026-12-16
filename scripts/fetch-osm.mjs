@@ -201,6 +201,7 @@ const NOHOUSE_TAGS = (t) => ['park', 'garden', 'pitch', 'track', 'golf_course', 
 const NOTREE_TAGS = (t) => ['pitch', 'track', 'swimming_pool', 'stadium', 'marina'].includes(t.leisure) || t.amenity === 'parking' || t.landuse === 'railway' || t.natural === 'water' || t.place === 'square';
 
 const waterPolys = []; // {ring, kind: 0 agua, 1 pileta}
+const bigWater = []; // lagunas/dársenas grandes: el terreno baja bajo el nivel del agua
 const treeAreas = [];  // {rings, density, conifer}
 let coastWays = [];
 for (const a of areas) {
@@ -212,6 +213,7 @@ for (const a of areas) {
     if (t.natural === 'water' || t.waterway === 'riverbank' || t.leisure === 'swimming_pool') {
       for (const r of a.outer) { const c = cleanRing(r); if (c.length >= 3 && Math.abs(ringArea(c)) < 2e6) waterPolys.push({ ring: c, kind: t.leisure === 'swimming_pool' ? 1 : 0 }); }
       fillRings(rings, WATER);
+      for (const r of a.outer) if (Math.abs(ringArea(r)) > 3000 && t.leisure !== 'swimming_pool') bigWater.push(r);
     }
   }
   if (t.natural === 'wood' || t.landuse === 'forest') treeAreas.push({ rings, density: 1 / 45, conifer: 0.15 });
@@ -220,6 +222,16 @@ for (const a of areas) {
   else if (t.natural === 'scrub' || t.natural === 'wetland') treeAreas.push({ rings, density: 1 / 120, conifer: 0 });
 }
 for (const w of ways.values()) if (w.tags.natural === 'coastline') coastWays.push(wayPts(w));
+// Áreas verdes y plazas secas para pintar a nivel de calle: kind 0 pasto, 1 cancha, 2 piso de plaza
+const greens = [];
+for (const a of areas) {
+  const t = a.tags;
+  const kind = ['park', 'garden', 'village_green', 'common', 'dog_park', 'playground'].includes(t.leisure) || ['grass', 'village_green', 'recreation_ground', 'meadow'].includes(t.landuse) ? 0
+    : t.leisure === 'pitch' ? 1 : (t.place === 'square' || (t.highway === 'pedestrian' && t.area === 'yes')) ? 2 : -1;
+  if (kind < 0) continue;
+  for (const r of a.outer) { const c = cleanRing(r); const ar = Math.abs(ringArea(c)); if (c.length >= 3 && ar > 30 && ar < 400000) greens.push({ ring: c, kind }); }
+}
+let plazaRing = null;
 console.log(`Costa: ${coastWays.length} ways; agua: ${waterPolys.length} polígonos`);
 
 // ---------- 4. Edificios OSM ----------
@@ -280,6 +292,7 @@ const HSTEP = 10, HMARGIN = 1000;
 const HX0 = EXT.x0 - HMARGIN, HZ0 = EXT.z0 - HMARGIN;
 const HNX = Math.ceil((EXT.x1 - EXT.x0 + 2 * HMARGIN) / HSTEP) + 1, HNZ = Math.ceil((EXT.z1 - EXT.z0 + 2 * HMARGIN) / HSTEP) + 1;
 const waterMask = new Uint8Array(HNX * HNZ);
+const bigMask = new Uint8Array(HNX * HNZ);
 {
   // Scanline por fila: la costa OSM deja el agua a la DERECHA del sentido del way.
   const segs = [];
@@ -295,6 +308,14 @@ const waterMask = new Uint8Array(HNX * HNZ);
       while (k < xs.length && xs[k].x < x) { state = xs[k].water; k++; }
       if (state) waterMask[j * HNX + i] = 1;
     }
+  }
+  // dársenas, lagunas y brazos de agua mapeados como polígonos
+  for (const r of bigWater) {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const p of r) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); z0 = Math.min(z0, p[1]); z1 = Math.max(z1, p[1]); }
+    for (let j = Math.max(0, Math.floor((z0 - HZ0) / HSTEP)); j <= Math.min(HNZ - 1, Math.ceil((z1 - HZ0) / HSTEP)); j++)
+      for (let i = Math.max(0, Math.floor((x0 - HX0) / HSTEP)); i <= Math.min(HNX - 1, Math.ceil((x1 - HX0) / HSTEP)); i++)
+        if (pointInRing(HX0 + i * HSTEP, HZ0 + j * HSTEP, r)) bigMask[j * HNX + i] = 1;
   }
   let wc = 0; for (const v of waterMask) wc += v; console.log(`Celdas de río: ${wc} de ${waterMask.length}`);
 }
@@ -343,6 +364,8 @@ const heights = new Float32Array(HNX * HNZ);
   };
   let h = filt(filt(raw, 3, 'min'), 3, 'max'); // apertura ~30 m
   h = filt(filt(h, 2, 'mean'), 2, 'mean');
+  // dársenas/lagunas en la zona baja (cerca del nivel del río) pasan a ser agua
+  for (let k = 0; k < h.length; k++) if (bigMask[k] && h[k] < WATER_Y + 8) waterMask[k] = 1;
   for (let k = 0; k < h.length; k++) heights[k] = waterMask[k] ? WATER_Y - 3 : Math.max(WATER_Y + 0.7, h[k]);
   // suavizar el borde costero
   const hs = filt(heights, 1, 'mean');
@@ -395,7 +418,7 @@ for (const r of roadsOut) {
         else if (commercial) { h = rnd() < 0.5 ? rr(4, 4.5) : rnd() < 0.7 ? rr(7, 8) : rr(10, 11); kind = 'commercial'; roof = 0; }
         else { const fl = rnd(); h = fl < 0.4 ? rr(3.6, 4.4) : fl < 0.92 ? rr(6.2, 7.2) : rr(9, 10); kind = 'house'; roof = rnd() < 0.55 ? 1 : 0; }
         fillRings([ring], BLD);
-        procHouses.push({ ring, h, minH: 0, kind, roof });
+        procHouses.push({ ring, h, minH: 0, kind, roof: roof | 2, front: true }); // bit 2: el lado 0-1 da a la calle
         // fondo del lote: árboles y quizás pileta
         if (!commercial && !tall) {
           const back = setback + depth + rr(3, 10);
@@ -446,9 +469,9 @@ for (const r of roadsOut) {
     const a = r.pts[i], b = r.pts[i + 1]; const L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 1) continue;
     const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L; const nx = -uz * side, nz = ux * side;
     for (let s = rr(2, 6); s < L - 2; s += rr(7, 11)) {
-      if (rnd() > 0.82) continue;
-      const off = r.w / 2 + rr(1.0, 1.8);
-      tryTree(a[0] + ux * s + nx * off, a[1] + uz * s + nz * off, { onRoad: true });
+      if (rnd() > 0.55) continue;
+      const off = r.w / 2 + rr(1.6, 2.3);
+      tryTree(a[0] + ux * s + nx * off, a[1] + uz * s + nz * off, { onRoad: true, h: rr(6, 11) });
     }
   }
 }
@@ -523,7 +546,9 @@ for (const home of HOMES) {
     for (let k = 0; k < 6 && (gget(spot[0], spot[1]) & BLD); k++) spot = [spot[0] - nx * 0.7, spot[1] - nz * 0.7];
   }
   console.log(`Casa ${home.id}: ${home.street} ${home.number} -> (${r1(spot[0])}, ${r1(spot[1])}) ${how}; calle a ${best ? best.d.toFixed(1) : '?'} m`);
-  homeMarks.push({ id: home.id, name: home.name, x: r1(spot[0]), z: r1(spot[1]) });
+  // dirección vereda -> casa (para ubicar el modelo de la casa del personaje)
+  const dir = best && best.d > 0.5 ? [(est[0] - best.q[0]) / best.d, (est[1] - best.q[1]) / best.d] : [0, 1];
+  homeMarks.push({ id: home.id, name: home.name, x: r1(spot[0]), z: r1(spot[1]), fx: Math.round(dir[0] * 1000) / 1000, fz: Math.round(dir[1] * 1000) / 1000 });
 }
 
 // ---------- 8. Hitos ----------
@@ -552,14 +577,14 @@ console.log('Hitos:', landmarks.map((l) => `${l.id}(${l.x},${l.z})`).join(' '));
 const CHUNK = 500;
 const chunks = new Map();
 const chunkOf = (x, z) => `${Math.floor(x / CHUNK)}_${Math.floor(z / CHUNK)}`;
-const getChunk = (k) => { if (!chunks.has(k)) chunks.set(k, { b: [], r: [], w: [], t: [] }); return chunks.get(k); };
+const getChunk = (k) => { if (!chunks.has(k)) chunks.set(k, { b: [], r: [], w: [], t: [], g: [] }); return chunks.get(k); };
 const flat = (ring) => { const o = []; for (const p of ring) o.push(r1(p[0]), r1(p[1])); return o; };
 const ccw = (ring) => (ringArea(ring) < 0 ? ring.slice().reverse() : ring); // normalizado: área >0 con la fórmula de arriba
 const KIND_OUT = { house: 0, apartments: 1, commercial: 2, industrial: 3, civic: 4, roof: 5, church: 6 };
 for (const b of buildings.concat(procHouses)) {
   const [cx, cz] = centroid(b.ring);
   if (!inBounds(cx, cz)) continue;
-  getChunk(chunkOf(cx, cz)).b.push([r1(b.h), r1(b.minH), KIND_OUT[b.kind] ?? 0, b.roof, ...flat(ccw(b.ring))]);
+  getChunk(chunkOf(cx, cz)).b.push([r1(b.h), r1(b.minH), KIND_OUT[b.kind] ?? 0, b.roof, ...flat(b.front ? b.ring : ccw(b.ring))]);
 }
 for (const r of roadsOut) {
   if (r.tunnel) continue;
@@ -568,6 +593,7 @@ for (const r of roadsOut) {
   if (!inBounds(mid[0], mid[1]) && !(r.kind === 'rail' || r.kind === 'light_rail')) continue;
   getChunk(chunkOf(mid[0], mid[1])).r.push([KINDS.indexOf(r.kind), r1(r.w), ...flat(pts)]);
 }
+for (const gr of greens) { const [cx, cz] = centroid(gr.ring); if (inBounds(cx, cz)) getChunk(chunkOf(cx, cz)).g.push([gr.kind, ...flat(ccw(gr.ring))]); }
 for (const w of waterPolys) { const [cx, cz] = centroid(w.ring); if (inBounds(cx, cz)) getChunk(chunkOf(cx, cz)).w.push([w.kind, ...flat(ccw(w.ring))]); }
 for (const t of trees) getChunk(chunkOf(t[0], t[1])).t.push(r1(t[0]), r1(t[1]), Math.round(t[2] * 10) / 10, t[3]);
 
@@ -593,6 +619,7 @@ const meta = {
   height: { x0: HX0, z0: HZ0, step: HSTEP, nx: HNX, nz: HNZ, file: 'height.bin', scale: 0.1 },
   landmarks,
   cathedral: cathedral ? { ring: flat(ccw(cathedral.ring)) } : null,
+  plaza: (() => { const a = areas.find((q) => q.tags.name === 'Plaza Mitre' && q.outer.length); return a ? { ring: flat(ccw(cleanRing(a.outer[0]))) } : null; })(),
 };
 fs.writeFileSync(path.join(OUT, 'meta.json'), JSON.stringify(meta));
 console.log(`Listo: ${chunkList.length} chunks, ${(total / 1e6).toFixed(2)} MB en ${OUT}`);

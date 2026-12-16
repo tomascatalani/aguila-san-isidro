@@ -43,6 +43,9 @@ async function main() {
   await characters.init(ctx);
   await ui.init(ctx);
 
+  // Gancho de depuración para pruebas automáticas: solo con ?debug en la URL.
+  if (new URLSearchParams(location.search).has('debug')) (window as unknown as { __game: GameContext }).__game = ctx;
+
   const clock = new THREE.Clock();
   renderer.setAnimationLoop(() => {
     const dt = Math.min(clock.getDelta(), 0.05);

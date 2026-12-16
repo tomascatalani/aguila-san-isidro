@@ -6,7 +6,7 @@ import { FACADE_U, FACADE_V } from './textures';
 export interface Materials {
   wallHouse: THREE.Material; wallBuilding: THREE.Material; roofFlat: THREE.Material; roofTile: THREE.Material;
   asphalt: THREE.Material; asphaltMarked: THREE.Material; sidewalk: THREE.Material; path: THREE.Material; rail: THREE.Material;
-  pool: THREE.Material; pond: THREE.Material;
+  pool: THREE.Material; pond: THREE.Material; detail: THREE.Material; roadLow: THREE.Material; grass: THREE.Material; paving: THREE.Material; greenLow: THREE.Material;
   trunk: THREE.Material; crown: THREE.Material;
 }
 
@@ -39,8 +39,11 @@ class GeoBuf {
 export interface BuiltBuilding { ring: number[]; top: number; ridge: number; }
 
 /** Construye los edificios del chunk. Devuelve meshes y los sólidos (para colisión). */
-export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: number) => number, mats: Materials, exclude: (x: number, z: number) => boolean) {
-  const wallsH = new GeoBuf(), wallsB = new GeoBuf(), roofF = new GeoBuf(), roofT = new GeoBuf();
+export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: number) => number, mats: Materials, exclude: (x: number, z: number) => boolean, low = false) {
+  const wallsH = new GeoBuf(), roofF = new GeoBuf(), detail = new GeoBuf();
+  // en 'low' todo va a 1 material de paredes y 1 de techos (menos draw calls)
+  const wallsB = low ? wallsH : new GeoBuf(), roofT = low ? roofF : new GeoBuf();
+  const dcol = new THREE.Color();
   const solids: BuiltBuilding[] = [];
   const col = new THREE.Color();
   for (const rec of recs) {
@@ -52,6 +55,29 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
     for (let i = 0; i < n; i++) { cx += ring[i * 2]; cz += ring[i * 2 + 1]; }
     cx /= n; cz /= n;
     if (exclude(cx, cz)) continue;
+    // puerta en el frente (casas procedurales: el lado 0-1 da a la calle)
+    if (roof & 2 && n === 4) {
+      const ax = ring[0], az = ring[1], bx = ring[2], bz = ring[3];
+      const L = Math.hypot(bx - ax, bz - az);
+      let nx = -(bz - az) / L, nz = (bx - ax) / L;
+      const mx = (ax + bx) / 2, mz = (az + bz) / 2;
+      if ((mx - cx) * nx + (mz - cz) * nz < 0) { nx = -nx; nz = -nz; }
+      const ux = (bx - ax) / L, uz = (bz - az) / L;
+      const off = (hash(cz, cx) - 0.5) * L * 0.4;
+      const g = ground(mx, mz);
+      const quad = (w: number, y0: number, y1: number, along: number, out: number, c: THREE.Color) => {
+        const px = mx + ux * along + nx * out, pz = mz + uz * along + nz * out;
+        const a = detail.vert(px - ux * w / 2, y0, pz - uz * w / 2, nx, 0, nz, 0, 0, c), b = detail.vert(px + ux * w / 2, y0, pz + uz * w / 2, nx, 0, nz, 1, 0, c);
+        const cc = detail.vert(px + ux * w / 2, y1, pz + uz * w / 2, nx, 0, nz, 1, 1, c), d = detail.vert(px - ux * w / 2, y1, pz - uz * w / 2, nx, 0, nz, 0, 1, c);
+        // orientación: normal (b-a)x(d-a) debe ir hacia n
+        // (b-a)x(c-a) es paralelo a u x up = (-uz, 0, ux)
+        if (-uz * nx + ux * nz > 0) detail.idx.push(a, b, cc, a, cc, d); else detail.idx.push(a, cc, b, a, d, cc);
+      };
+      dcol.set(hash(cx + 1, cz) < 0.5 ? '#5a3b26' : '#3d3a36');
+      quad(1.05, g - 0.2, g + 2.15, off, 0.05, dcol);
+      dcol.set('#f1eee6');
+      quad(1.35, g + 2.1, g + 2.3, off, 0.04, dcol); // dintel
+    }
     // orientación: queremos área (shoelace) negativa => normal "izquierda" hacia afuera
     let A = 0;
     for (let i = 0; i < n; i++) { const j = (i + 1) % n; A += ring[i * 2] * ring[j * 2 + 1] - ring[j * 2] * ring[i * 2 + 1]; }
@@ -80,11 +106,19 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
       const a = wb.vert(ax, yb, az, nx, 0, nz, u0, v0, col, 0.82), b = wb.vert(bx, yb, bz, nx, 0, nz, u1, v0, col, 0.82);
       const c = wb.vert(bx, yt, bz, nx, 0, nz, u1, v1, col), d = wb.vert(ax, yt, az, nx, 0, nz, u0, v1, col);
       wb.idx.push(a, b, c, a, c, d);
+      // zócalo oscuro
+      if (!low && minH <= 0) {
+        const o = 0.03;
+        dcol.copy(col).multiplyScalar(0.62);
+        const za = detail.vert(ax + nx * o, yb, az + nz * o, nx, 0, nz, 0, 0, dcol), zb = detail.vert(bx + nx * o, yb, bz + nz * o, nx, 0, nz, 1, 0, dcol);
+        const zc = detail.vert(bx + nx * o, g0 + 0.55, bz + nz * o, nx, 0, nz, 1, 1, dcol), zd = detail.vert(ax + nx * o, g0 + 0.55, az + nz * o, nx, 0, nz, 0, 1, dcol);
+        detail.idx.push(za, zb, zc, za, zc, zd);
+      }
       perim += L;
     }
     // techo
     let ridge = 0;
-    if (roof === 1 && n === 4) {
+    if ((roof & 1) && n === 4) {
       ridge = hipRoof(ring, yt, roofT, col.set(ROOF_TILE[Math.floor(r2 * ROOF_TILE.length)]));
     }
     if (!ridge) {
@@ -105,7 +139,9 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
   }
   const meshes: THREE.Mesh[] = [];
   const add = (gb: GeoBuf, m: THREE.Material) => { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.castShadow = true; me.receiveShadow = true; meshes.push(me); } };
-  add(wallsH, mats.wallHouse); add(wallsB, mats.wallBuilding); add(roofF, mats.roofFlat); add(roofT, mats.roofTile);
+  add(wallsH, mats.wallHouse); if (!low) add(wallsB, mats.wallBuilding); add(roofF, mats.roofFlat); if (!low) add(roofT, mats.roofTile);
+  add(detail, mats.detail);
+  if (meshes.length && detail.idx.length) meshes[meshes.length - 1].userData.near = 1;
   return { meshes, solids };
 }
 
@@ -184,20 +220,57 @@ function ribbon(gb: GeoBuf, pts: number[], width: number, lift: number, ground: 
   }
 }
 
-export function buildRoads(roads: number[][], kinds: string[], ground: (x: number, z: number) => number, mats: Materials, sidewalks: boolean) {
-  const asph = new GeoBuf(), marked = new GeoBuf(), side = new GeoBuf(), foot = new GeoBuf(), rail = new GeoBuf();
-  const c = new THREE.Color(1, 1, 1);
+export function buildRoads(roads: number[][], kinds: string[], ground: (x: number, z: number) => number, mats: Materials, sidewalks: boolean, low = false) {
+  const asph = new GeoBuf(), side = new GeoBuf(), foot = new GeoBuf();
+  // 'low': todo en un solo mesh con colores por vértice (orden de dibujo = orden de índices)
+  const marked = low ? asph : new GeoBuf(), rail = low ? side : new GeoBuf();
+  const W = new THREE.Color(1, 1, 1);
+  const C = low ? { side: new THREE.Color('#c4bdb0'), foot: new THREE.Color('#cdbb9c'), rail: new THREE.Color('#857868'), asph: new THREE.Color('#77766f') } : { side: W, foot: W, rail: W, asph: W };
+  const footBuf = low ? side : foot;
   for (const r of roads) {
     const kind = kinds[r[0]], w = r[1], pts = r.slice(2);
-    if (kind === 'rail' || kind === 'light_rail') { ribbon(rail, pts, 3.2, 0.3, ground, c, 6); continue; }
-    if (FOOT.has(kind)) { ribbon(foot, pts, Math.max(1.4, w), 0.16, ground, c, 4); continue; }
-    if (kind === 'pedestrian') { ribbon(side, pts, w, 0.22, ground, c, 4); continue; }
-    if (sidewalks && SIDEWALK_KINDS.has(kind)) ribbon(side, pts, w + 5.5, 0.2, ground, c, 4);
-    ribbon(MARKED.has(kind) ? marked : asph, pts, w, 0.24, ground, c, 12);
+    if (kind === 'rail' || kind === 'light_rail') ribbon(rail, pts, 3.2, 0.3, ground, C.rail, 6);
+    else if (FOOT.has(kind)) ribbon(footBuf, pts, Math.max(1.4, w), 0.16, ground, C.foot, 4);
+    else if (kind === 'pedestrian') ribbon(side, pts, w, 0.22, ground, C.side, 4);
+    else if (sidewalks && SIDEWALK_KINDS.has(kind)) ribbon(side, pts, w + 5.5, 0.2, ground, C.side, 4);
+  }
+  for (const r of roads) {
+    const kind = kinds[r[0]], w = r[1], pts = r.slice(2);
+    if (kind === 'rail' || kind === 'light_rail' || FOOT.has(kind) || kind === 'pedestrian') continue;
+    ribbon(MARKED.has(kind) ? marked : asph, pts, w, 0.24, ground, C.asph, 12);
   }
   const meshes: THREE.Mesh[] = [];
-  const add = (gb: GeoBuf, m: THREE.Material, order: number) => { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.receiveShadow = true; me.renderOrder = order; meshes.push(me); } };
-  add(foot, mats.path, 1); add(side, mats.sidewalk, 1); add(rail, mats.rail, 2); add(asph, mats.asphalt, 2); add(marked, mats.asphaltMarked, 3);
+  const add = (gb: GeoBuf, m: THREE.Material, order: number) => { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.receiveShadow = !low; me.renderOrder = order; meshes.push(me); } };
+  if (low) {
+    // un solo mesh: veredas primero, asfalto después
+    const merged = new GeoBuf();
+    for (const gb of [side, asph]) { const base = merged.pos.length / 3; merged.pos.push(...gb.pos); merged.nor.push(...gb.nor); merged.uv.push(...gb.uv); merged.col.push(...gb.col); for (const i of gb.idx) merged.idx.push(i + base); }
+    add(merged, mats.roadLow, 2);
+  } else {
+    add(foot, mats.path, 2); add(side, mats.sidewalk, 2); add(rail, mats.rail, 3); add(asph, mats.asphalt, 3); add(marked, mats.asphaltMarked, 4);
+  }
+  return meshes;
+}
+
+/** Pasto de plazas/parques, canchas y piso de plazas secas (se muestran solo a baja altura). */
+export function buildGreens(polys: number[][], ground: (x: number, z: number) => number, mats: Materials, low = false) {
+  const grass = new GeoBuf(), paving = low ? grass : new GeoBuf();
+  const cols = low ? [new THREE.Color('#6f9a45'), new THREE.Color('#7fae52'), new THREE.Color('#c9c2b4')] : [new THREE.Color(1, 1, 1), new THREE.Color('#d8ffd0'), new THREE.Color(1, 1, 1)];
+  for (const p of polys) {
+    const kind = p[0], ring = p.slice(1); const n = ring.length / 2; if (n < 3) continue;
+    const gb = kind === 2 ? paving : grass;
+    const contour: THREE.Vector2[] = []; for (let i = 0; i < n; i++) contour.push(new THREE.Vector2(ring[i * 2], ring[i * 2 + 1]));
+    const base = gb.pos.length / 3;
+    for (const v of contour) gb.vert(v.x, ground(v.x, v.y) + 0.1, v.y, 0, 1, 0, v.x / 3, v.y / 3, cols[kind] ?? cols[0]);
+    for (const [a, b, d] of THREE.ShapeUtils.triangulateShape(contour, [])) {
+      const cr = (contour[b].y - contour[a].y) * (contour[d].x - contour[a].x) - (contour[b].x - contour[a].x) * (contour[d].y - contour[a].y);
+      if (cr > 0) gb.idx.push(base + a, base + b, base + d); else gb.idx.push(base + a, base + d, base + b);
+    }
+  }
+  const meshes: THREE.Mesh[] = [];
+  for (const [gb, m] of (low ? [[grass, mats.greenLow]] : [[grass, mats.grass], [paving, mats.paving]]) as [GeoBuf, THREE.Material][]) {
+    const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.renderOrder = 1; me.receiveShadow = !low; meshes.push(me); }
+  }
   return meshes;
 }
 
@@ -218,7 +291,7 @@ export function buildSmallWater(polys: number[][], ground: (x: number, z: number
     }
   }
   const meshes: THREE.Mesh[] = [];
-  for (const [gb, m] of [[pool, mats.pool], [pond, mats.pond]] as const) { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.renderOrder = 2; me.receiveShadow = true; meshes.push(me); } }
+  for (const [gb, m] of [[pool, mats.pool], [pond, mats.pond]] as const) { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.renderOrder = 4; me.receiveShadow = true; meshes.push(me); } }
   return meshes;
 }
 
@@ -232,13 +305,14 @@ function blobCrown(detail: number, lobes: number): THREE.BufferGeometry {
   for (let k = 0; k < lobes; k++) {
     const g = new THREE.IcosahedronGeometry(1, detail);
     const ang = (k / lobes) * Math.PI * 2 + r();
-    const rad = k === 0 ? 0 : 0.28 + r() * 0.12;
-    const s = k === 0 ? 0.55 : 0.36 + r() * 0.12;
+    const rad = k === 0 ? 0 : 0.2 + r() * 0.08;
+    const s = k === 0 ? 0.5 : 0.36 + r() * 0.08;
+    const ly = k === 0 ? 0.52 : 0.4 + r() * 0.15; // altura del lóbulo (una vez por lóbulo)
     const pos = g.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-      const nz = 1 + 0.1 * Math.sin(x * 5.1 + y * 3.7) * Math.cos(z * 4.3 - y * 2.1);
-      pos.setXYZ(i, x * s * nz + Math.cos(ang) * rad, y * s * 0.85 * nz + (k === 0 ? 0.5 : 0.42 + r() * 0.2), z * s * nz + Math.sin(ang) * rad);
+      const nz = 1 + 0.06 * Math.sin(x * 5.1 + y * 3.7) * Math.cos(z * 4.3 - y * 2.1);
+      pos.setXYZ(i, x * s * nz + Math.cos(ang) * rad, y * s * 0.9 * nz + ly, z * s * nz + Math.sin(ang) * rad);
     }
     parts.push(g.index ? g.toNonIndexed() : g);
   }
@@ -286,12 +360,21 @@ function treeGeos() {
 }
 
 const SPECIES_COL = [
-  ['#4f6b2e', '#5a7533', '#3f5e2a', '#61793a', '#4a6a35'],   // latifoliadas
-  ['#3b5226', '#34502b', '#445b2c'],                          // tipas/ombúes oscuros
+  ['#5e8f34', '#6b9a3c', '#4f8030', '#77a245', '#5a8a3a'],   // latifoliadas
+  ['#4c7a2e', '#557f33', '#4a752f'],                          // tipas/ombúes
   ['#9a8cc8', '#a597d0', '#8e84bd'],                          // jacarandá en flor (diciembre)
-  ['#2f4a2c', '#36502f'],                                     // coníferas
-  ['#5f7a3a'],                                                // palmeras
+  ['#3d6a35', '#46703a'],                                     // coníferas
+  ['#6f9a40'],                                                // palmeras
 ];
+
+/** Tamaño de copa (ancho, alto) en metros; compartido con la grilla de alturas de copas. */
+export function crownSize(h: number, sp: number, trunkH: number, r2: number) {
+  const cw = sp === 4 ? h * 0.4 : h * (0.45 + r2 * 0.18) * (sp === 1 ? 1.12 : 1);
+  const ch = sp === 4 ? h * 0.3 : (h - trunkH) * 1.12;
+  return { cw, ch };
+}
+export function treeTrunkH(h: number, sp: number, x: number, z: number) { const r = hash(x, z); return sp === 3 ? h * 0.2 : sp === 4 ? h * 0.85 : h * (0.3 + r * 0.12); }
+export function treeHash(x: number, z: number) { return hash(z, x); }
 
 export interface TreeSet { group: THREE.Group; hi: THREE.InstancedMesh[]; lo: THREE.InstancedMesh[]; }
 
@@ -314,8 +397,8 @@ export function buildTrees(t: number[], ground: (x: number, z: number) => number
     const x = t[i * 4], z = t[i * 4 + 1], h = t[i * 4 + 2], sp = t[i * 4 + 3];
     const r = hash(x, z), r2 = hash(z, x);
     const y = ground(x, z);
-    const trunkH = sp === 3 ? h * 0.2 : sp === 4 ? h * 0.85 : h * (0.3 + r * 0.12);
-    const trunkR = sp === 4 ? 0.25 : 0.12 + h * 0.018;
+    const trunkH = treeTrunkH(h, sp, x, z);
+    const trunkR = sp === 4 ? 0.2 : 0.07 + h * 0.011;
     q.setFromAxisAngle(Y, r * 6.283);
     m.compose(p.set(x, y - 0.3, z), q, s.set(trunkR / 0.5, trunkH + 0.8, trunkR / 0.5));
     trunks.setMatrixAt(k, m);
@@ -325,8 +408,7 @@ export function buildTrees(t: number[], ground: (x: number, z: number) => number
       m.compose(p.set(x, y + trunkH, z), q, s.set(h * 0.38, h - trunkH + 0.5, h * 0.38));
       cn.setMatrixAt(ci, m); cn.setColorAt(ci, c); ci++;
     } else {
-      const cw = sp === 4 ? h * 0.45 : h * (0.6 + r2 * 0.3) * (sp === 1 ? 1.15 : 1);
-      const ch = sp === 4 ? h * 0.3 : (h - trunkH) * 1.15;
+      const { cw, ch } = crownSize(h, sp, trunkH, r2);
       m.compose(p.set(x, y + trunkH - ch * 0.12, z), q, s.set(cw, ch, cw * (0.85 + r * 0.3)));
       hi.setMatrixAt(bi, m); lo.setMatrixAt(bi, m); hi.setColorAt(bi, c); lo.setColorAt(bi, c); bi++;
     }
