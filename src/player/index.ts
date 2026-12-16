@@ -93,7 +93,7 @@ export function createPlayer(): PlayerApi {
   let glideSign = 1;
   const kbKeys = new Set<string>();
   let lastBaseFov = BASE_FOV;
-  const tune = { flyDist: 2.7, flyPitch: 0.38 }; // cerca y un poco desde arriba: águila ≥20% del alto en celular apaisado
+  const tune = { flyDist: 2.4, flyPitch: 0.34 }; // cerca y un poco desde arriba: águila ≥20% del alto en celular apaisado
   const KB_TURN = 1.8; // rad/s: giro con A/D o flechas (la cámara acompaña)
   let focusReq: { x: number; z: number; t: number; yaw: number; side: number; replan: number; npc: string | null; npcT: number } | null = null;
   let reframeT = 0; // tras volver a ser nena: encuadre normal de a pie en ~1 s
@@ -101,7 +101,7 @@ export function createPlayer(): PlayerApi {
   let ctrlYaw = 0, stickIdle = 1, followRamp = 0, camYawAuto = 0, whiskerT = 0, girlAlpha = 1;
   let girlMats: THREE.Material[] = [];
   let fov = BASE_FOV;
-  let camRoll = 0;
+  let camRoll = 0, lookUpS = 0;
 
   // visuales
   const girlHolder = new THREE.Group();
@@ -969,6 +969,24 @@ export function createPlayer(): PlayerApi {
     cam.position.copy(camPos);
     cam.up.set(0, 1, 0);
     cam.lookAt(camTarget);
+    // vuelo: la cámara está arriba-detrás del águila pero MIRA casi horizontal: horizonte a ~30% desde
+    // arriba y el águila en el tercio inferior. Baja la vista en picada o muy bajo; la sube al trepar.
+    {
+      let want = 0;
+      if (flyingCam) {
+        const half = THREE.MathUtils.degToRad(cam.fov / 2);
+        let viewDown = Math.atan(0.33 * Math.tan(half));
+        viewDown += Math.max(0, -pitch) * 0.35;
+        const agl = pos.y - surface(pos.x, pos.z);
+        viewDown += 0.14 * (1 - smooth(10, 25, agl));
+        viewDown -= Math.max(0, pitch) * 0.25;
+        if (land) viewDown += 0.12;
+        const orbit = Math.atan2(camPos.y - camTarget.y, Math.hypot(camPos.x - camTarget.x, camPos.z - camTarget.z));
+        want = clamp(orbit - Math.max(0.02, viewDown), 0, 0.6);
+      }
+      lookUpS += (want - lookUpS) * damp(4, dt);
+      if (lookUpS > 1e-4) cam.rotateX(lookUpS);
+    }
     const wantRoll = mode === 'fly' ? -bank * 0.06 : 0;
     camRoll += (wantRoll - camRoll) * damp(3, dt);
     cam.rotateZ(camRoll);
