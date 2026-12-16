@@ -44,12 +44,30 @@ export function createUi(): UiApi & UiExtras {
   for (const b of [mainBtn, jumpBtn, sprintBtn]) b.setAttribute('type', 'button');
   actions.append(jumpBtn, sprintBtn, mainBtn);
 
-  hud.append(joy, lookHint, minimap.root, gauges.root, compass.root, place.root, missions.root, help, actions, banner);
-  root.append(layer, hud, confetti.root, start.root);
+  const rotate = el('div', 'ag-rotate', '<div class="ag-rotate-phone">📱</div><div class="ag-rotate-txt">¡Girá el teléfono! 🔄</div>');
+  rotate.setAttribute('role', 'alert');
+
+  hud.append(joy, lookHint, minimap.root, gauges.root, compass.root, place.root, missions.root, help, actions, banner, missions.sheet);
+  root.append(layer, hud, confetti.root, start.root, rotate);
 
   const controls = new Controls(layer, joy, knob);
-  const setTouch = (t: boolean) => { root.classList.toggle('ag-touch', t); root.classList.toggle('ag-desktop', !t); };
+  let playing = false;
+  /** Celular en vertical: se muestra "girá el teléfono" y no se lee input. */
+  const relayout = () => {
+    const w = window.innerWidth, h = window.innerHeight;
+    const phone = Math.min(w, h) < 520;
+    const portrait = h > w;
+    root.classList.toggle('ag-phone', phone);
+    root.classList.toggle('ag-portrait', portrait);
+    const blocked = controls.touchMode && phone && portrait;
+    root.classList.toggle('ag-blocked', blocked);
+    controls.enabled = playing && !blocked;
+  };
+  const setTouch = (t: boolean) => { root.classList.toggle('ag-touch', t); root.classList.toggle('ag-desktop', !t); relayout(); };
   setTouch(controls.touchMode);
+  window.addEventListener('resize', relayout);
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') missions.open(false); });
+  window.addEventListener('orientationchange', () => setTimeout(relayout, 50));
   controls.onTouchModeChange = setTouch;
   controls.bindHold(jumpBtn, 'jump');
   controls.bindHold(sprintBtn, 'sprint');
@@ -84,8 +102,9 @@ export function createUi(): UiApi & UiExtras {
     if (controls.touchMode) goFullscreen();
     start.show(false);
     root.classList.remove('ag-menu');
-    controls.enabled = true;
-    controls.requestPointerLock();
+    playing = true;
+    relayout();
+    if (controls.enabled) controls.requestPointerLock();
     setTimeout(() => { help.style.opacity = '0'; }, 14000);
   };
 
@@ -93,18 +112,20 @@ export function createUi(): UiApi & UiExtras {
   const early = document.getElementById('ui');
   if (early) early.append(root);
 
+  let stable: PlayerMode = 'walk'; // último modo "real" (durante la transformación los botones no cambian)
   function setMainBtn(mode: PlayerMode) {
+    if (mode !== 'transforming') stable = mode;
     mainBtn.classList.toggle('ag-fly', mode === 'fly');
     mainBtn.classList.toggle('ag-busy', mode === 'transforming');
     const key = '<span class="ag-key">E</span>';
     if (mode === 'walk') mainBtn.innerHTML = `${key}<span class="ag-ico">🦅</span><span class="ag-lbl">¡Águila!</span>`;
     else if (mode === 'fly') mainBtn.innerHTML = `${key}<span class="ag-ico">👧</span><span class="ag-lbl">Volver</span>`;
     else mainBtn.innerHTML = '<span class="ag-ico">✨</span><span class="ag-lbl">¡Magia!</span>';
-    mainBtn.setAttribute('aria-label', mode === 'walk' ? 'Transformarse en águila' : 'Volver a ser nena');
-    jumpBtn.innerHTML = mode === 'walk' ? '<span class="ag-ico">⬆️</span><span class="ag-lbl">Saltar</span>' : '<span class="ag-ico">🪶</span><span class="ag-lbl">Aletear</span>';
-    sprintBtn.innerHTML = mode === 'walk' ? '<span class="ag-ico">💨</span><span class="ag-lbl">Correr</span>' : '<span class="ag-ico">⬇️</span><span class="ag-lbl">Picada</span>';
-    jumpBtn.setAttribute('aria-label', mode === 'walk' ? 'Saltar' : 'Aletear');
-    sprintBtn.setAttribute('aria-label', mode === 'walk' ? 'Correr' : 'Picada');
+    mainBtn.setAttribute('aria-label', mode === 'transforming' ? 'Transformándose' : mode === 'walk' ? 'Transformarse en águila' : 'Volver a ser nena');
+    jumpBtn.innerHTML = stable === 'walk' ? '<span class="ag-ico">⬆️</span><span class="ag-lbl">Saltar</span>' : '<span class="ag-ico">🪶</span><span class="ag-lbl">Aletear</span>';
+    sprintBtn.innerHTML = stable === 'walk' ? '<span class="ag-ico">💨</span><span class="ag-lbl">Correr</span>' : '<span class="ag-ico">⬇️</span><span class="ag-lbl">Picada</span>';
+    jumpBtn.setAttribute('aria-label', stable === 'walk' ? 'Saltar' : 'Aletear');
+    sprintBtn.setAttribute('aria-label', stable === 'walk' ? 'Correr' : 'Picada');
   }
   setMainBtn('walk');
 
