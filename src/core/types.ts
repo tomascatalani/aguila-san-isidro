@@ -33,6 +33,12 @@ export interface WorldApi {
   isWater?(x: number, z: number): boolean;
   /** Altura (y) de lo sólido BAJO en (x,z): autos, bancos, faroles, monumento, cercos (hasta ~3,5 m). No cuenta copas ni techos. Sin obstáculo devuelve el suelo. Opcional. */
   lowObstacleHeight?(x: number, z: number): number;
+  /** Estilo de mapa actual: 'real' = Google fotorrealista también a pie; 'dibujado' = mapa propio (maqueta). Opcional. */
+  mapStyle?: 'real' | 'dibujado';
+  /** true si el estilo 'real' está disponible (hay token y las teselas cargan). Opcional. */
+  realAvailable?: boolean;
+  /** Cambia el estilo de mapa en caliente (sin recargar). Opcional. */
+  setMapStyle?(style: 'real' | 'dibujado'): void;
   roads: RoadPath[];
   landmarks: Landmark[];
 }
