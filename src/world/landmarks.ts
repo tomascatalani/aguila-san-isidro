@@ -656,6 +656,9 @@ export function buildHome(id: string, sx: number, sz: number, fx: number, fz: nu
     }, undefined, () => { /* sin foto: queda la fachada procedural */ });
   });
   mergeStatic(g, new Set([flag, beam]));
+  // mapa real: aro de color en el piso de la vereda (la casa modelada no se dibuja encima de la real)
+  const spot = new THREE.Mesh(new THREE.RingGeometry(1.5, 2.3, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthWrite: false, fog: false }));
+  spot.position.set(0, 0.08, 0); spot.renderOrder = 18; spot.visible = false; g.add(spot);
   g.updateMatrixWorld(true);
   const beamWorld = new THREE.Vector3();
   const toW = (x: number, z: number) => { const p = new THREE.Vector3(x, 0, z).applyMatrix4(g.matrixWorld); return [p.x, p.z]; };
@@ -663,8 +666,17 @@ export function buildHome(id: string, sx: number, sz: number, fx: number, fz: nu
   const ring = [...toW(mainR[0], mainR[1]), ...toW(mainR[2], mainR[3]), ...toW(mainR[4], mainR[5]), ...toW(mainR[6], mainR[7])];
   const extra = rings.slice(1).map((r) => [...toW(r[0], r[1]), ...toW(r[2], r[3]), ...toW(r[4], r[5]), ...toW(r[6], r[7])]);
   const c = toW((X(s0) + X(s1)) / 2, (f0 + f1) / 2);
+  let markersOnly = false;
   return {
     group: g, ring, extra, top: y0 + top, center: { x: c[0], z: c[1] },
+    /** modo mundo real (Google): solo el haz y el ícono, sin la casita procedural */
+    setMarkersOnly(on: boolean) {
+      if (on === markersOnly) return;
+      markersOnly = on;
+      for (const ch of g.children) if (ch !== icon && ch !== beam) ch.visible = ch === spot ? on : !on;
+    },
+    /** altura (mundo) del piso real en la vereda: ahí va el aro */
+    setFloorY(y: number) { spot.position.y = y - y0 + 0.08; },
     /** camH = altura de la cámara sobre SU suelo (a pie ~1.6 m). */
     update(t: number, cam?: THREE.Vector3, camH = 0) {
       flag.rotation.y = Math.sin(t * 3) * 0.25;

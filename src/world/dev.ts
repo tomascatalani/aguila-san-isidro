@@ -75,6 +75,97 @@ function placeStreet(id: string, h = 1.6, shift = 0) {
 }
 (window as unknown as Record<string, unknown>).__placeStreet = placeStreet;
 
+/**
+ * Prueba de colisiones "mundo real" sin Google: convierte la geometría OSM visible alrededor de un hito (paredes,
+ * techos, suelo maqueta, autos, troncos y copas) en UNA malla, le arma el BVH y corre el MISMO código de colisión
+ * (GCollide) que se usa con las teselas de Google. Compara contra los sólidos horneados.
+ */
+async function testCollide(lmId = 'casa-barbara', R = 60, withCrowns = false) {
+  const { MeshRaySource, GCollide } = await import('./gcollide');
+  const { mergeGeometries } = await import('three/examples/jsm/utils/BufferGeometryUtils.js');
+  const w = world as unknown as { landmarks: { id: string; x: number; z: number }[]; solids: { find(x: number, z: number): unknown }; propTop(x: number, z: number): number; bakedGround(x: number, z: number): number; isBlocked(x: number, z: number): boolean };
+  const lm = w.landmarks.find((l) => l.id === lmId)!;
+  const geos: THREE.BufferGeometry[] = [];
+  const m4 = new THREE.Matrix4(), mi = new THREE.Matrix4();
+  const take = (g: THREE.BufferGeometry, mat: THREE.Matrix4) => {
+    let c = g.index ? g.toNonIndexed() : g.clone();
+    for (const k of Object.keys(c.attributes)) if (k !== 'position') c.deleteAttribute(k);
+    c.applyMatrix4(mat);
+    c.computeBoundingBox();
+    const b = c.boundingBox!;
+    if (b.max.x < lm.x - R - 30 || b.min.x > lm.x + R + 30 || b.max.z < lm.z - R - 30 || b.min.z > lm.z + R + 30) return;
+    geos.push(c);
+  };
+  scene.updateMatrixWorld(true);
+  scene.traverseVisible((o) => {
+    const m = o as THREE.Mesh; if (!m.isMesh) return;
+    const name = (m.name || '') + ' ' + (m.parent?.name || '');
+    const im = m as unknown as THREE.InstancedMesh;
+    if (im.isInstancedMesh) {
+      // autos y árboles (troncos/copas cercanas); nada de pasto ni juncos
+      if (/juncos|globos|pajaros|trenes|barcos|near-crowns/.test(m.name)) return;
+      // sin copas: la prueba mide edificios, autos, troncos y pendientes (aparte: copas que flotan sobre la vereda)
+      if (!withCrowns && im.material === (world as unknown as { mats: { crown: THREE.Material } }).mats.crown) return;
+      for (let i = 0; i < im.count; i++) {
+        im.getMatrixAt(i, mi);
+        m4.multiplyMatrices(im.matrixWorld, mi);
+        const p = new THREE.Vector3().setFromMatrixPosition(m4);
+        if (Math.abs(p.x - lm.x) > R + 20 || Math.abs(p.z - lm.z) > R + 20) continue;
+        take(im.geometry, m4);
+      }
+      return;
+    }
+    if (/paredes|techos|ground |casa |detalle/.test(name) || /^ground /.test(m.name)) take(m.geometry, m.matrixWorld);
+  //: la prueba mide edificios, autos y pendientes (los árboles fotogramétricos bajan al suelo y bloquean) */);
+  });
+  const merged = mergeGeometries(geos, false);
+  const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial());
+  const src = new MeshRaySource();
+  const t0 = performance.now(); const tris = src.add(mesh, 1); const tBvh = performance.now() - t0;
+  const gc = new GCollide(src, (x, z) => w.bakedGround(x, z), () => true, { maxErr: 5 });
+  gc.budget = 1e9;
+  const out = { geos: geos.length, tris, tBvh: +tBvh.toFixed(0), n: 0, solid: 0, solidHit: 0, free: 0, freeBlocked: 0, prop: 0, propHit: 0, groundErr: 0, groundMax: 0, nullPts: 0, ms: 0, usPerQuery: 0, examples: [] as unknown[] };
+  const tq = performance.now();
+  let gsum = 0, gn = 0;
+  for (let dz = -R; dz <= R; dz += 1) for (let dx = -R; dx <= R; dx += 1) {
+    const x = lm.x + dx + 0.5, z = lm.z + dz + 0.5;
+    const p = gc.query(x, z); out.n++;
+    if (!p) { out.nullPts++; continue; }
+    const solid = !!w.solids.find(x, z), prop = w.propTop(x, z) > -Infinity;
+    // borde: a <1 m de un sólido/auto la respuesta puede ir para cualquier lado (celdas de 1 m)
+    let edge = false; for (const [ex, ez] of [[0.8, 0], [-0.8, 0], [0, 0.8], [0, -0.8], [0.6, 0.6], [-0.6, -0.6], [0.6, -0.6], [-0.6, 0.6]]) { const sx = x + ex, sz = z + ez; if (!!w.solids.find(sx, sz) !== solid || (w.propTop(sx, sz) > -Infinity) !== prop) edge = true; }
+    if (edge) continue;
+    if (solid) { out.solid++; if (p.blocked) out.solidHit++; else if (out.examples.length < 6) out.examples.push(['sólido libre', +x.toFixed(1), +z.toFixed(1), +(p.top - p.street).toFixed(2)]); }
+    else if (prop) { out.prop++; if (p.blocked) out.propHit++; }
+    else {
+      out.free++;
+      if (p.blocked) { out.freeBlocked++; if (out.examples.length < 12) out.examples.push(['libre bloqueado', +x.toFixed(1), +z.toFixed(1), +(p.top - p.street).toFixed(2)]); }
+      else { const e = Math.abs(p.ground - w.bakedGround(x, z)); gsum += e; gn++; out.groundMax = Math.max(out.groundMax, +e.toFixed(2)); }
+    }
+  }
+  out.ms = +(performance.now() - tq).toFixed(0); out.usPerQuery = +((performance.now() - tq) / out.n * 1000).toFixed(0);
+  // cableado: la API pública del mundo con esta malla como "Google" visible (mezcla 1)
+  const W = world as unknown as { gcol: unknown; googleActive: boolean; gBlend: number; fade: { phase: number }; groundHeight(x: number, z: number): number; surfaceHeight(x: number, z: number): number; isBlocked(x: number, z: number): boolean; lowObstacleHeight(x: number, z: number): number };
+  const saved = { gcol: W.gcol, act: W.googleActive, bl: W.gBlend };
+  W.gcol = gc; W.gBlend = 1;
+  let apiMismatch = 0, apiN = 0, minDelta = 0;
+  for (let k = 0; k < 400; k++) {
+    const x = lm.x + (Math.random() - 0.5) * 2 * R, z = lm.z + (Math.random() - 0.5) * 2 * R;
+    const p = gc.query(x, z); if (!p) continue; apiN++;
+    const gh = W.groundHeight(x, z), sh = W.surfaceHeight(x, z), bl = W.isBlocked(x, z);
+    if (Math.abs(gh - Math.max(p.ground, -1e9)) > 0.01 || Math.abs(sh - p.top) > 0.01 && sh < p.top || bl !== p.blocked) apiMismatch++;
+    minDelta = Math.min(minDelta, gh - w.bakedGround(x, z));
+  }
+  // mezcla a medias: la altura queda entre horneado y malla (sin saltos)
+  W.gBlend = 0.5; const xm = lm.x + 3, zm = lm.z + 3, pm = gc.query(xm, zm);
+  const half = pm ? +(W.groundHeight(xm, zm) - (w.bakedGround(xm, zm) + pm.ground) / 2).toFixed(3) : null;
+  W.gcol = saved.gcol; W.gBlend = saved.bl;
+  Object.assign(out, { apiN, apiMismatch, halfBlendErr: half, minGroundMinusBaked: +minDelta.toFixed(2) });
+  out.groundErr = +(gsum / Math.max(1, gn)).toFixed(3);
+  return { ...out, rays: src.rays, usPerRay: +(src.rayMs / src.rays * 1000).toFixed(1) };
+}
+(window as unknown as Record<string, unknown>).__testCollide = testCollide;
+
 await world.init(ctx);
 place(P.get('lm') || 'catedral', +(P.get('h') ?? 60), +(P.get('d') ?? 160), +(P.get('yaw') ?? 0), +(P.get('tx') ?? 0), +(P.get('tz') ?? 0));
 

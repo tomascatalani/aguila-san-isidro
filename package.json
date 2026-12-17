@@ -9,8 +9,9 @@
     "preview": "vite preview --host"
   },
   "dependencies": {
+    "3d-tiles-renderer": "^0.4.0",
     "three": "^0.170.0",
-    "3d-tiles-renderer": "^0.4.0"
+    "three-mesh-bvh": "^0.10.1"
   },
   "devDependencies": {
     "@types/three": "^0.170.0",

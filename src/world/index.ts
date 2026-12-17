@@ -13,6 +13,7 @@ import { buildCathedral, buildBoats, buildPlazaFurniture, buildHome, buildShore,
 import { createEnvironment, type Environment } from './env';
 import * as T from './textures';
 import { GoogleTiles } from './google';
+import { GCollide } from './gcollide';
 import { CESIUM_ION_TOKEN } from '../core/config';
 
 interface ChunkState {
@@ -48,6 +49,13 @@ class World implements WorldApi {
   private mats!: Materials;
   private root = new THREE.Group();
   private osmRoot = new THREE.Group();
+  /** lo del juego que queda también sobre Google: marcadores de las casas, trenes, globos, pájaros */
+  private gameRoot = new THREE.Group();
+  /** colisiones desde la malla de Google (modo mundo real) */
+  private gcol: GCollide | null = null;
+  private gDebug: HTMLDivElement | null = null;
+  private gDebugT = 0; private gLogT = 0;
+  private params = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
   private water!: THREE.Mesh;
   private waterNormal!: THREE.Texture;
   private time = 0;
@@ -56,7 +64,7 @@ class World implements WorldApi {
   private yOffset = 0;
   private waterY = 0;
   private low = false;
-  private homes: { center: { x: number; z: number }; ring: number[]; extra: number[][]; update(t: number, cam?: THREE.Vector3, camH?: number): void }[] = [];
+  private homes: { center: { x: number; z: number }; ring: number[]; extra: number[][]; update(t: number, cam?: THREE.Vector3, camH?: number): void; setMarkersOnly(on: boolean): void; setFloorY(y: number): void; spot: { x: number; z: number } }[] = [];
 
   /** ¿El punto cae dentro (con margen) de algún volumen de las casas de la familia? */
   private inHomeLot(x: number, z: number, pad: number): boolean {
@@ -124,6 +132,7 @@ class World implements WorldApi {
     this.waterLevel = this.waterY;
     this.addRiverLandmark();
     this.root.add(this.osmRoot);
+    this.gameRoot.name = 'juego'; this.root.add(this.gameRoot);
     this.osmRoot.name = 'osm-world';
 
     this.env = createEnvironment(ctx.scene, ctx.renderer, q);
@@ -164,8 +173,8 @@ class World implements WorldApi {
       const color = HOME_COLORS[l.id];
       if (!color) continue;
       const m = meta.landmarks.find((q) => q.id === l.id) as { fx?: number; fz?: number } | undefined;
-      const h = buildHome(l.id, l.x, l.z, m?.fx ?? 0, m?.fz ?? 1, color, (x, z) => this.bakedGround(x, z));
-      this.osmRoot.add(h.group);
+      const h = { ...buildHome(l.id, l.x, l.z, m?.fx ?? 0, m?.fz ?? 1, color, (x, z) => this.bakedGround(x, z)), spot: { x: l.x, z: l.z } };
+      this.gameRoot.add(h.group);
       this.solids.add(makeSolid(h.ring, h.top));
       for (const r of h.extra) this.solids.add(makeSolid(r, h.top));
       this.homes.push(h);
@@ -192,7 +201,7 @@ class World implements WorldApi {
       const pu = this.landmarks.find((l) => l.id === 'puerto');
       if (pu) for (const [dx, dz] of [[350, -350], [600, -200], [200, -600]]) if (this.isWater(pu.x + dx, pu.z + dz)) { water.push({ x: pu.x + dx, z: pu.z + dz }); break; }
       this.vida = new Vida(rails, (x, z) => this.bakedGround(x, z), spots, water, this.low);
-      this.osmRoot.add(this.vida.group);
+      this.gameRoot.add(this.vida.group);
     }
 
     this.addAttribution(ctx.uiRoot);
@@ -207,6 +216,12 @@ class World implements WorldApi {
     for (const ch of near) this.buildChunk(ch);
 
     this.debug = { terrain: null, maqueta: this.maqueta, net: () => this.net, chunks: this.chunks, env: this.env, meta, google: null, mode: () => (this.googleActive ? 'google' : 'osm'), tilesMode: this.tilesMode };
+
+    // Mapa real (Google): independiente del satélite. Por defecto 'real' en PC, 'dibujado' en celular.
+    if (this.params.has('debug')) this.makeGDebug();
+    const tp = this.params.get('tiles');
+    this.mapStyle = tp === 'osm' ? 'dibujado' : tp === 'google' ? 'real' : this.low ? 'dibujado' : 'real';
+    if (tp !== 'osm' && (tp === 'google' || !this.low)) this.startGoogle();
 
     // Red externa: forzada apagada, o se prueba UNA tesela ESRI (4 s). Mientras tanto se juega con la maqueta.
     const sat = new URLSearchParams(location.search).get('sat');
@@ -227,31 +242,70 @@ class World implements WorldApi {
     this.osmRoot.add(this.terrain.group);
     this.maqueta.setOverlay(true);
     if (this.attribution) this.attribution.textContent = '© OpenStreetMap contributors, Esri, AWS Terrain';
-    // Teselas: ?tiles=osm|google|hybrid. Por defecto: 'hybrid' en PC con token, 'osm' en celulares.
-    const force = new URLSearchParams(location.search).get('tiles');
-    this.tilesMode = !CESIUM_ION_TOKEN || force === 'osm' ? 'osm'
-      : force === 'google' ? 'google' : force === 'hybrid' ? 'hybrid' : this.low ? 'osm' : 'hybrid';
-    if (this.tilesMode !== 'osm') {
-      try {
-        this.google = new GoogleTiles(CESIUM_ION_TOKEN, ctx.camera, ctx.renderer, q, ctx.uiRoot, this.yOffset + GEOID_N);
-        this.google.setVisible(false);
-        this.root.add(this.google.root);
-      } catch (e) { console.warn('3D Tiles no disponibles, uso satélite + OSM', e); this.google = null; this.tilesMode = 'osm'; }
-    }
-    this.debug.terrain = this.terrain; this.debug.google = this.google; this.debug.tilesMode = this.tilesMode;
+    this.debug.terrain = this.terrain;
   }
 
-  // ---------------- Google 3D Tiles ----------------
-  private updateGoogle(dt: number, camH: number) {
-    const g = this.google; if (!g) return;
-    if (!this.googleT) this.googleT = performance.now();
-    const high = this.tilesMode === 'google' || camH > 60;
-    // a pie / vuelo bajo con Google oculto: no se actualizan teselas (CPU libre). Mientras está oculto pero alto: 1 de cada 3 cuadros.
-    if (this.googleActive || (high && (++this.googleFrame % 3 === 0))) g.update(dt);
+  // ---------------- Mapa real (Google 3D Tiles) ----------------
+  /**
+   * Estilo del mapa a pie: 'real' (Google) o 'dibujado' (mapa propio). En vuelo SIEMPRE real si está disponible.
+   * ?tiles=osm fuerza dibujado siempre; ?tiles=google real siempre. Por defecto: 'real' en PC, 'dibujado' en celular.
+   */
+  mapStyle: 'real' | 'dibujado' = 'dibujado';
+  /** hay token, las teselas cargaron y la alineación está lista */
+  get realAvailable(): boolean { return !!this.google && this.google.aligned; }
+  private googleFailed = false;
+  private flying = false;
+
+  setMapStyle(style: 'real' | 'dibujado') {
+    if (this.tilesMode === 'osm' && this.params.get('tiles') === 'osm') return;
+    if (this.params.get('tiles') === 'google') style = 'real';
+    this.mapStyle = style;
+    if (style === 'real' && !this.google && !this.googleFailed) this.startGoogle();
+  }
+
+  /** Crea las teselas de Google (independiente del satélite ESRI). */
+  private startGoogle() {
+    // sin red externa (VITE_OFFLINE=1 o ?sat=0): cero pedidos externos
+    if (this.google || !CESIUM_ION_TOKEN || this.params.get('tiles') === 'osm' || import.meta.env.VITE_OFFLINE === '1' || this.params.get('sat') === '0') return;
+    const ctx = this.ctx;
+    try {
+      this.google = new GoogleTiles(CESIUM_ION_TOKEN, ctx.camera, ctx.renderer, ctx.quality, ctx.uiRoot, this.yOffset + GEOID_N, true);
+      this.google.setVisible(false);
+      this.root.add(this.google.root);
+      const g = this.google;
+      // por defecto vale cualquier tesela activa (es lo que se ve); ?gerr=N exige teselas con error ≤ N m
+      const maxErr = Number(this.params.get('gerr') ?? '') || 1e9;
+      this.gcol = new GCollide(g.rays, (x, z) => this.bakedGround(x, z), g.isActive, { maxErr });
+      g.onChange = (box) => this.gcol?.invalidate(box);
+      this.tilesMode = this.params.get('tiles') === 'google' ? 'google' : 'hybrid';
+      this.googleT = performance.now();
+    } catch (e) { console.warn('3D Tiles no disponibles: mapa dibujado', e); this.google = null; this.googleFailed = true; this.tilesMode = 'osm'; }
+    this.debug.google = this.google; this.debug.tilesMode = this.tilesMode;
+  }
+
+  private updateGoogle(dt: number, camH: number, focus: THREE.Vector3) {
+    // vuelo: cámara a más de ~13 m del suelo (sale a los 10 m)
+    this.flying = this.flying ? camH > 10 : camH > 13;
+    const g = this.google;
+    if (this.gDebug) this.updateGDebug(dt, focus, camH);
+    if (!g) return;
+    const forced = this.tilesMode === 'google';
+    const wantReal = forced || this.flying || this.mapStyle === 'real';
+    // teselas: se actualizan si se muestran, si se van a mostrar, o si está por despegar (que estén listas)
+    const busy = this.googleActive || wantReal || camH > 6 || !g.aligned;
+    const hq = !this.low;
+    g.tiles.errorTarget = camH < 40 ? (hq ? 4 : 10) : camH < 150 ? (hq ? 8 : 18) : (hq ? 12 : 26);
+    if (busy) {
+      g.setFocus(focus, this.bakedGround(focus.x, focus.z));
+      g.update(dt);
+      g.buildBVH(this.googleActive ? 4 : 2);
+      if (this.gcol && g.rays.count > 0) { this.gcol.budget = this.low ? 250 : 600; this.gcol.update(focus); }
+    }
     const st = (g.tiles as unknown as { stats: { downloading: number; parsing: number } }).stats;
     const settled = g.loadedModels > 20 && st.downloading + st.parsing < 12;
-    // alineación vertical: UNA sola vez, con teselas ya asentadas cerca de la cámara; después queda congelada
-    if (!g.aligned && settled && high) {
+    // alineación vertical: UNA sola vez, con teselas asentadas cerca de la cámara; después queda congelada
+    // (el suelo jugable en 'real' sale del raycast en cada punto: la alineación solo afecta lo dibujado encima)
+    if (!g.aligned && settled) {
       const cam = this.ctx.camera.position;
       const samples: { x: number; z: number; ground: number }[] = [];
       for (const r of this.roads) {
@@ -261,14 +315,47 @@ class World implements WorldApi {
       g.alignOnce(samples);
     }
     if (!g.aligned && g.loadedModels === 0 && (performance.now() - this.googleT > 120000 || g.errors > 5)) {
-      console.warn('3D Tiles: sin carga útil, quedo en satélite + OSM');
-      g.dispose(); this.google = null; this.debug.google = null; this.tilesMode = 'osm';
+      console.warn('3D Tiles: sin carga útil, queda el mapa dibujado');
+      g.dispose(); this.google = null; this.gcol = null; this.debug.google = null; this.tilesMode = 'osm'; this.googleFailed = true;
+      if (this.googleActive) { this.googleActive = false; this.osmRoot.visible = true; for (const h of this.homes) h.setMarkersOnly(false); }
       return;
     }
-    // híbrido con histéresis alta; si Google no está asentado, quedamos en OSM
-    const want = this.tilesMode === 'google' ? g.aligned : (g.aligned && (this.googleActive ? camH > 70 : camH > 85 && settled));
+    const want = g.aligned && wantReal;
+    // mezcla de alturas (sin saltos al cambiar de mundo): 0 = horneado, 1 = Google
+    this.gBlend = Math.max(0, Math.min(1, this.gBlend + (this.googleActive && this.fade.phase !== 1 ? dt / 0.8 : -dt / 0.8)));
     if (want !== this.googleActive && this.fade.phase === 0) this.fade = { phase: 1, t: 0, target: want };
     this.stepFade(dt);
+  }
+
+  /** Indicador chico de diagnóstico (solo con ?debug): alineación, teselas, BVH, rayos, caché. */
+  private makeGDebug() {
+    const d = document.createElement('div');
+    d.className = 'world-gdebug';
+    d.style.cssText = 'position:absolute;right:4px;top:64px;max-width:46%;padding:3px 5px;font:10px/1.25 ui-monospace,monospace;color:#fff;background:#0009;border-radius:4px;pointer-events:none;z-index:6;white-space:pre';
+    this.ctx.uiRoot.appendChild(d);
+    this.gDebug = d;
+  }
+
+  private updateGDebug(dt: number, focus: THREE.Vector3, camH: number) {
+    const d = this.gDebug; if (!d) return;
+    this.gDebugT -= dt; this.gLogT -= dt;
+    if (this.gDebugT > 0) return;
+    this.gDebugT = 0.5;
+    const g = this.google, c = this.gcol;
+    const lines = [`estilo a pie: ${this.mapStyle} · se ve: ${this.googleActive ? 'REAL' : 'dibujado'} · ${this.flying ? 'vuelo' : 'a pie'} ${camH.toFixed(0)} m · mezcla ${this.gBlend.toFixed(2)}`];
+    if (!g) lines.push(`real no disponible (${!CESIUM_ION_TOKEN ? 'sin token' : this.googleFailed ? 'falló la carga' : this.params.get('tiles') === 'osm' ? '?tiles=osm' : 'no iniciado (celular: setMapStyle real)'})`);
+    else {
+      const st = (g.tiles as unknown as { stats: { downloading: number; parsing: number; active?: number; used?: number } }).stats;
+      lines.push(`real: ${this.realAvailable ? 'disponible' : 'cargando'} · alineado ${g.aligned ? (-g.root.position.y).toFixed(1) + ' m' : 'no'} · modelos ${g.loadedModels} · activas ${st.active ?? '?'} · bajando ${st.downloading}+${st.parsing} · err ${g.errors} · errorTarget ${g.tiles.errorTarget}`);
+      const r = g.rays;
+      lines.push(`BVH ${g.bvhBuilt} teselas (${(g.bvhTris / 1e6).toFixed(2)} M tri, ${(g.bvhMs / Math.max(1, g.bvhBuilt)).toFixed(1)} ms c/u) · cola ${g.bvhPending} · rayos ${r.rays} (${(r.rayMs / Math.max(1, r.rays) * 1000).toFixed(0)} µs) · caché ${c?.cachedBlocks ?? 0} bloques`);
+      const p = c ? c.query(focus.x, focus.z) : undefined;
+      lines.push(`puntos: malla ${c?.hits ?? 0} · respaldo ${c?.fallbacks ?? 0} (residuo ${(c?.resid ?? 0).toFixed(2)} m)`);
+      lines.push(p ? `nena: tope ${p.top.toFixed(1)} · suelo ${p.ground.toFixed(1)} · calle ${p.street.toFixed(1)} · horneado ${this.bakedGround(focus.x, focus.z).toFixed(1)} · ${p.blocked ? 'BLOQ' : 'libre'} · juego ${this.groundHeight(focus.x, focus.z).toFixed(1)}`
+        : `nena: sin malla (respaldo horneado ${this.bakedGround(focus.x, focus.z).toFixed(1)} + residuo)`);
+    }
+    d.textContent = lines.join('\n');
+    if (this.gLogT <= 0) { this.gLogT = 5; console.info('[mapa real]\n' + d.textContent); }
   }
 
   /** Transición con niebla: se cierra 0.6 s, se cambia de mundo, se abre 0.6 s. */
@@ -284,6 +371,7 @@ class World implements WorldApi {
         this.googleActive = f.target;
         this.google?.setVisible(f.target);
         this.osmRoot.visible = !f.target;
+        for (const h of this.homes) h.setMarkersOnly(f.target);
         f.phase = 2; f.t = 0;
       }
     } else {
@@ -471,7 +559,7 @@ class World implements WorldApi {
     this.time += dt;
     const cam = this.ctx.camera;
     const camH = cam.position.y - this.bakedGround(cam.position.x, cam.position.z);
-    this.updateGoogle(dt, camH);
+    this.updateGoogle(dt, camH, focus);
     if (this.terrain) {
       // con satélite: a pie y en vuelo bajo manda la maqueta nítida en un círculo amplio alrededor de la cámara
       // (el satélite de cerca son techos y copas fotografiados pegados al piso); el satélite queda para lo lejano
@@ -491,7 +579,7 @@ class World implements WorldApi {
     } else this.maqueta.update(cam.position, 0);
     this.env.update(focus, cam);
     this.waterNormal.offset.set(this.time * 0.004, this.time * 0.0025);
-    for (const h of this.homes) h.update(this.time, cam.position, camH);
+    for (const h of this.homes) { h.update(this.time, cam.position, camH); if (this.googleActive) h.setFloorY(this.groundHeight(h.spot.x, h.spot.z)); }
     this.vida?.update(dt, this.time, cam.position, focus, camH);
     for (const l of this.lod) {
       const dd = Math.hypot(l.x - cam.position.x, l.z - cam.position.z) - l.r;
@@ -605,11 +693,32 @@ class World implements WorldApi {
     return this.hf ? this.hf.sample(x, z) - this.yOffset : 0;
   }
 
+  /**
+   * Mapa real visible: el punto según la malla de Google (null = sin malla ahí: respaldo horneado + residuo local,
+   * para no quedar bajo el piso). undefined = se usan los datos horneados (mapa dibujado).
+   */
+  private gq(x: number, z: number) { return this.gcol && this.gBlend > 0 ? this.gcol.query(x, z) : undefined; }
+  /** mezcla 0→1 (~0,8 s) entre alturas horneadas y de Google al cambiar de mundo: la nena y el águila no saltan */
+  private gBlend = 0;
+  private mixG(baked: number, real: number) { return baked + (real - baked) * this.gBlend; }
+
   groundHeight(x: number, z: number): number {
-    return this.bakedGround(x, z);
+    const b = this.bakedGround(x, z);
+    const p = this.gq(x, z);
+    if (p === undefined) return b;
+    return Math.max(this.mixG(b, p ? p.ground : b + this.gcol!.resid), this.waterY);
   }
 
   surfaceHeight(x: number, z: number): number {
+    const p = this.gq(x, z);
+    const h = p !== undefined && this.gBlend >= 1 ? this.bakedGround(x, z) : this.bakedSurface(x, z);
+    if (p === undefined) return h;
+    // real: el tope de la malla (techos reales: el águila no los atraviesa)
+    const tt = this.vida ? this.vida.carTop(x, z) : -Infinity;
+    return Math.max(this.mixG(h, p ? p.top : this.bakedGround(x, z) + this.gcol!.resid), tt, this.waterY);
+  }
+
+  private bakedSurface(x: number, z: number): number {
     let h = this.bakedGround(x, z);
     const s = this.solids.find(x, z);
     if (s) h = Math.max(h, s.top + s.ridge * 0.5);
@@ -625,6 +734,11 @@ class World implements WorldApi {
    * sobre el suelo (cercos, muretes); sin copas de árboles ni techos. Sin obstáculo = suelo (o nivel del agua).
    */
   lowObstacleHeight(x: number, z: number): number {
+    const p = this.gq(x, z);
+    if (p !== undefined && this.gBlend >= 0.5) {
+      if (p) return Math.max(p.top - p.street < 3.5 ? p.top : p.ground, this.waterY);
+      return Math.max(this.bakedGround(x, z) + this.gcol!.resid, this.waterY);
+    }
     const g = this.bakedGround(x, z);
     let h = g;
     const s = this.solids.find(x, z);
@@ -662,6 +776,11 @@ class World implements WorldApi {
   }
 
   isBlocked(x: number, z: number): boolean {
+    const p = this.gq(x, z);
+    if (p !== undefined && this.gBlend >= 0.5) {
+      // real: choques de la malla (y los trenes, que se ven en los dos estilos); sin malla, nada invisible bloquea
+      return (p ? p.blocked : false) || (!!this.vida && this.vida.carTop(x, z) > -Infinity);
+    }
     if (this.solids.find(x, z) !== null) return true;
     if (this.propTop(x, z) > -Infinity) return true;
     if (this.vida && this.vida.carTop(x, z) > -Infinity) return true; // trenes (se dibujan siempre que estén cerca)
