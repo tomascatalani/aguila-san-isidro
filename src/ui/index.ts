@@ -2,7 +2,7 @@
 import type { GameContext, PlayerMode, UiApi } from '../core/types';
 import { CSS } from './styles';
 import { Controls } from './input';
-import { Compass, Gauges, Minimap, PlaceToast, el, watchSize } from './hud';
+import { Compass, Gauges, Minimap, PlaceToast, el, familyMarks, watchSize } from './hud';
 import { Missions } from './missions';
 import { StartScreen } from './start';
 import { Confetti, sfx, unlockAudio } from './fx';
@@ -30,8 +30,11 @@ export function createUi(): UiApi & UiExtras {
   const hud = el('div', 'ag-hud');
   const joy = el('div', 'ag-joy ag-ghost', '<div class="ag-joy-knob"></div><div class="ag-joy-hint">👆 Tocá y mové</div>');
   const knob = joy.firstElementChild as HTMLElement;
+  // flechita que sube sobre el joystick: "empujá para adelante"
+  const joyHint = el('div', 'ag-joy-up', '⬆️');
+  joy.append(joyHint);
   const lookHint = el('div', 'ag-look-hint', '👉 Deslizá acá<br>para mirar');
-  const help = el('div', 'ag-help', '<span class="ag-hl">Hacé <b>clic</b> para mirar con el mouse · </span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> mover · <kbd>Espacio</kbd> saltar · <kbd>Shift</kbd> correr · <kbd>E</kbd> águila<span class="ag-hl"> · <kbd>Esc</kbd> soltar mouse</span>');
+  const help = el('div', 'ag-help', '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> mover · <kbd>←</kbd><kbd>→</kbd><span class="ag-hl"> o mouse</span> girar · <kbd>Espacio</kbd> saltar · <kbd>Shift</kbd> correr · <kbd>E</kbd> águila<span class="ag-hl"> · <kbd>M</kbd> mapa · <kbd>Esc</kbd> soltar mouse</span>');
 
   const compass = new Compass();
   const minimap = new Minimap();
@@ -109,6 +112,7 @@ export function createUi(): UiApi & UiExtras {
 
   let ctx: GameContext | null = null;
   let lastMode: PlayerMode | '' = '';
+  let taughtFast = false, fastT = 0;
 
   controls.onTransform = () => {
     if (!ctx) return;
@@ -181,6 +185,28 @@ export function createUi(): UiApi & UiExtras {
   };
   syncSound();
   // toque largo; el silencio dura sólo esta sesión
+  // Mapa real / dibujado a pie (para el adulto). En vuelo siempre real: el botón se ve atenuado.
+  const mapBtn = missions.mapBtn;
+  mapBtn.style.display = 'none';
+  let mapAcc = 1;
+  const mapOk = () => !!ctx && ctx.world.realAvailable === true && typeof ctx.world.setMapStyle === 'function';
+  const syncMap = () => {
+    const real = (ctx?.world.mapStyle ?? 'real') === 'real';
+    mapBtn.textContent = real ? '🌍' : '🗺️';
+    mapBtn.setAttribute('aria-label', real ? 'Mapa real (cambiar a dibujado)' : 'Mapa dibujado (cambiar a real)');
+    mapBtn.title = real ? 'Mapa real · M cambia a dibujado' : 'Mapa dibujado · M cambia a real';
+  };
+  const toggleMap = () => {
+    if (!mapOk()) return;
+    const real = (ctx!.world.mapStyle ?? 'real') === 'real';
+    try { ctx!.world.setMapStyle!(real ? 'dibujado' : 'real'); } catch { /* */ }
+    sfx.tap(); syncMap();
+  };
+  longPress(mapBtn, toggleMap, 600, { mouseClick: true });
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'KeyM' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || !playing || !controls.enabled) return;
+    toggleMap();
+  });
   longPress(missions.soundBtn, () => { voice.setEnabled(!voice.enabled); if (voice.enabled) voice.say('¡Hola!', { prio: 2, force: true }); syncSound(); });
 
   function placeHand() {
@@ -276,14 +302,27 @@ export function createUi(): UiApi & UiExtras {
       }
       if (bannerT > 0 && (bannerT -= dt) <= 0) { banner.classList.remove('ag-show'); root.classList.remove('ag-celebrating'); }
       confetti.update(dt);
+      if ((mapAcc += dt) >= 1) {
+        mapAcc = 0;
+        const okMap = mapOk();
+        mapBtn.style.display = okMap ? '' : 'none';
+        if (okMap) syncMap();
+      }
+      mapBtn.classList.toggle('ag-dim', p.mode !== 'walk');
       if (!controls.enabled) return;
       if (lookHintT > 0 && ((lookHintT -= dt) <= 0 || p.mode !== 'walk')) hideLookHint();
       const lms = ctx.world.landmarks ?? [];
       missions.update(dt, ctx);
       const target = missions.currentTarget();
       pin.update(ctx, missions.current);
+      // una vez: en el primer tramo largo, enseñar que empujando hacia adelante vuela más rápido
+      if (!taughtFast && p.mode === 'fly' && missions.current?.kind === 'fly' && missions.current.target() && (fastT += dt) > 4) {
+        taughtFast = true;
+        voice.say(controls.touchMode ? '¡Empujá el dedito para adelante y volás más rápido!' : '¡Apretá la W y volás más rápido!', { prio: 1, force: true });
+        if (controls.touchMode) { joyHint.classList.remove('ag-show'); void joyHint.offsetWidth; joyHint.classList.add('ag-show'); setTimeout(() => joyHint.classList.remove('ag-show'), 4000); }
+      }
       stars.update(dt, missions.starGoal());
-      compass.update(p.heading, p.position.x, p.position.z, target);
+      compass.update(p.heading, p.position.x, p.position.z, target, familyMarks(lms));
       minimap.update(dt, ctx, lms, target);
       gauges.update(dt, ctx);
       place.update(dt, ctx, lms);

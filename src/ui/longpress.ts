@@ -1,6 +1,6 @@
 // Toque largo (~1 s) para controles de adulto: una nena que los toca sin querer no cambia nada.
 // Mientras se mantiene, el elemento recibe la variable CSS --p (0..1) para dibujar el progreso.
-export function longPress(el: HTMLElement, fn: () => void, ms = 1000) {
+export function longPress(el: HTMLElement, fn: () => void, ms = 1000, opts: { mouseClick?: boolean } = {}) {
   let id = -1, t0 = 0, raf = 0;
   const stop = () => {
     id = -1; cancelAnimationFrame(raf);
@@ -15,6 +15,8 @@ export function longPress(el: HTMLElement, fn: () => void, ms = 1000) {
   };
   el.addEventListener('pointerdown', (e) => {
     e.preventDefault(); e.stopPropagation();
+    // en PC (mouse) puede bastar un clic: el adulto está con el mouse, la nena con el dedo
+    if (opts.mouseClick && e.pointerType === 'mouse') { fn(); return; }
     if (id !== -1) return;
     id = e.pointerId; t0 = performance.now();
     try { el.setPointerCapture(e.pointerId); } catch { /* */ }

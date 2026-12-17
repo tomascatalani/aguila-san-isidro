@@ -27,6 +27,29 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 export interface Target { x: number; z: number; icon: string; face?: string }
 
+/** Casas de la familia: círculo del color de la casa con su letra (B, P, M), siempre visibles en minimapa y brújula. */
+export interface FamilyMark { id: string; x: number; z: number; letter: string; color: string; ink: string }
+const FALLBACK: Record<string, string> = { 'casa-barbara': '#ff7eb6', 'casa-tom': '#74c0fc', 'casa-giuli': '#ffd43b' };
+let famCache: { ref: Landmark[] | null; len: number; out: FamilyMark[] } = { ref: null, len: -1, out: [] };
+export function familyMarks(landmarks: Landmark[]): FamilyMark[] {
+  if (famCache.ref === landmarks && famCache.len === landmarks.length) return famCache.out;
+  const out: FamilyMark[] = [];
+  for (const c of CHARACTERS) {
+    if (!c.home) continue;
+    const l = landmarks.find((x) => x.id === c.home) as (Landmark & { color?: string }) | undefined;
+    if (!l) continue;
+    const color = l.color ?? FALLBACK[l.id] ?? '#ff922b';
+    const letter = (c.label ?? c.name).charAt(0).toUpperCase();
+    // letra oscura sobre colores claros, blanca sobre oscuros
+    const m = /^#?([0-9a-f]{6})$/i.exec(color.trim());
+    let ink = '#1b2a4a';
+    if (m) { const v = parseInt(m[1], 16); const L = 0.2126 * ((v >> 16) & 255) + 0.7152 * ((v >> 8) & 255) + 0.0722 * (v & 255); ink = L < 150 ? '#ffffff' : '#1b2a4a'; }
+    out.push({ id: l.id, x: l.x, z: l.z, letter, color, ink });
+  }
+  famCache = { ref: landmarks, len: landmarks.length, out };
+  return out;
+}
+
 // ----------------------------------------------------------------------------- Brújula
 const PX_PER_RAD = 4 * (180 / Math.PI); // 4 px por grado
 export class Compass {
@@ -37,6 +60,7 @@ export class Compass {
   private lastOff = Infinity;
   private targetKey = '';
   private half = 0; // medio ancho cacheado (evita forzar layout cada frame)
+  private fam: { el: HTMLElement; off: number; id: string }[] = [];
   constructor() {
     watchSize(this.root, (w) => { this.half = w / 2 - 14; this.lastOff = Infinity; });
     const labels = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
@@ -52,8 +76,36 @@ export class Compass {
     this.strip.innerHTML = html;
     this.root.append(this.strip, this.target, el('div', 'ag-compass-center'));
   }
-  update(heading: number, px: number, pz: number, t: Target | null) {
+  /** B / P / M en su rumbo (pegados al borde si quedan fuera de la brújula). */
+  private family(h: number, px: number, pz: number, marks: FamilyMark[]) {
+    if (this.fam.length !== marks.length || marks.some((m, i) => this.fam[i]?.id !== m.id)) {
+      for (const f of this.fam) f.el.remove();
+      this.fam = marks.map((m) => {
+        const e = el('div', 'ag-cmark', m.letter);
+        e.style.background = m.color; e.style.color = m.ink;
+        this.root.insertBefore(e, this.target);
+        return { el: e, off: NaN, id: m.id };
+      });
+    }
+    const half = this.half - 4;
+    const offs = marks.map((m) => Math.max(-half, Math.min(half, wrap(bearing(m.x - px, m.z - pz) - h) * PX_PER_RAD)));
+    // que no se tapen entre sí (sobre todo pegados al mismo borde)
+    const order = offs.map((o, i) => i).sort((a, b) => offs[a] - offs[b]);
+    for (let k = 1; k < order.length; k++) {
+      const a = order[k - 1], b = order[k];
+      if (offs[b] - offs[a] < 22) offs[b] = offs[a] + 22;
+    }
+    const over = offs[order[order.length - 1]] - half;
+    if (over > 0) for (const i of order) offs[i] = Math.max(-half, offs[i] - over);
+    marks.forEach((m, i) => {
+      const o = Math.round(offs[i]);
+      const f = this.fam[i];
+      if (o !== f.off) { f.off = o; f.el.style.transform = `translate(calc(-50% + ${o}px),-50%)`; }
+    });
+  }
+  update(heading: number, px: number, pz: number, t: Target | null, marks: FamilyMark[] = []) {
     const h = wrap(heading * HEADING_SIGN);
+    if (marks.length) this.family(h, px, pz, marks);
     if (!(Math.abs(h - this.last) <= 0.002)) {
       this.strip.style.transform = `translateX(${-h * PX_PER_RAD}px)`;
       this.last = h;
@@ -204,13 +256,51 @@ export class Minimap {
     };
     g.font = `900 ${11 * dpr}px system-ui,sans-serif`;
     g.textAlign = 'center';
+    const marks = familyMarks(landmarks);
     for (const l of landmarks) {
+      if (marks.some((m) => m.id === l.id)) continue;
       const p = toScreen(l.x, l.z);
       if (Math.hypot(p.x - c, p.y - c) > c - 4 * dpr) continue;
       g.beginPath(); g.arc(p.x, p.y, 5 * dpr, 0, Math.PI * 2);
       g.fillStyle = '#f06595'; g.fill();
       g.lineWidth = 2 * dpr; g.strokeStyle = '#fff'; g.stroke();
     }
+    // Casas de la familia: B / P / M siempre visibles (adentro en su lugar; si no, pegadas al borde como la N)
+    const mr = Math.max(9, Math.min(12, css / 10)) * dpr; // ≥ 18 px de diámetro
+    const edge = c - mr - 2 * dpr;
+    const nP = toScreen(px, pz - this.range * 2);
+    const angN = Math.atan2(nP.y - c, nP.x - c);
+    type MP = { m: FamilyMark; x: number; y: number; a: number; edge: boolean };
+    const mps: MP[] = marks.map((m) => {
+      const p = toScreen(m.x, m.z);
+      const d = Math.hypot(p.x - c, p.y - c);
+      const a = Math.atan2(p.y - c, p.x - c);
+      return d <= edge ? { m, x: p.x, y: p.y, a, edge: false } : { m, x: c + Math.cos(a) * edge, y: c + Math.sin(a) * edge, a, edge: true };
+    });
+    // separar los del borde entre sí y de la N (unos grados)
+    const minSep = (2 * mr + 3 * dpr) / edge;
+    const onEdge = mps.filter((q) => q.edge);
+    for (let it = 0; it < 6; it++) {
+      for (const q of onEdge) {
+        let da = wrap(q.a - angN);
+        if (Math.abs(da) < minSep) q.a = angN + (da >= 0 ? minSep : -minSep);
+        for (const o of onEdge) {
+          if (o === q) continue;
+          da = wrap(q.a - o.a);
+          if (Math.abs(da) < minSep) { const push = (minSep - Math.abs(da)) / 2 * (da >= 0 ? 1 : -1); q.a += push; o.a -= push; }
+        }
+      }
+    }
+    for (const q of onEdge) { q.x = c + Math.cos(q.a) * edge; q.y = c + Math.sin(q.a) * edge; }
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = `900 ${Math.round(mr * 1.15)}px system-ui,sans-serif`;
+    for (const q of mps) {
+      g.beginPath(); g.arc(q.x, q.y, mr, 0, Math.PI * 2);
+      g.fillStyle = q.m.color; g.fill();
+      g.lineWidth = 2.5 * dpr; g.strokeStyle = q.m.ink === '#ffffff' ? '#ffffff' : '#1b2a4a'; g.stroke();
+      g.fillStyle = q.m.ink; g.fillText(q.m.letter, q.x, q.y + dpr * 0.5);
+    }
+
     // Objetivo de misión (pegado al borde si está lejos)
     if (target) {
       let p = toScreen(target.x, target.z);

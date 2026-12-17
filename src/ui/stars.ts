@@ -120,6 +120,7 @@ export class Stars {
   private streak = 0;
   private lastGrab = -99;
   private arrowOn = false;
+  private walkHiddenT = 0;
   private m4 = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private e = new THREE.Euler();
@@ -209,6 +210,36 @@ export class Stars {
     }
     return true;
   }
+  /** ¿Alguna estrella a pie se ve en pantalla (en cuadro y sin una casa en el medio)? */
+  private visibleWalk(p: THREE.Vector3) {
+    const cam = this.ctx!.camera;
+    return this.stars.some((s) => {
+      this.pr.set(s.x, s.y, s.z).project(cam);
+      return this.pr.z < 1 && Math.abs(this.pr.x) < 0.9 && Math.abs(this.pr.y) < 0.8 && Math.hypot(s.x - p.x, s.z - p.z) < 40 && this.freeLine(p.x, p.z, s.x, s.z);
+    });
+  }
+  /** Pone una estrella a 4–5 m dentro del cuadro, lo más hacia el objetivo que se pueda. */
+  private addVisibleWalk(p: THREE.Vector3, goal: StarGoal) {
+    const cam = this.ctx!.camera;
+    cam.getWorldDirection(this.fwd);
+    const yaw = Math.atan2(this.fwd.x, this.fwd.z);
+    let tx = this.fwd.x, tz = this.fwd.z;
+    if (goal.x !== undefined) { const l = Math.hypot(goal.x - p.x, goal.z! - p.z) || 1; tx = (goal.x - p.x) / l; tz = (goal.z! - p.z) / l; }
+    let best: { x: number; z: number; sc: number } | null = null;
+    for (const r of [4.5, 4, 5.5, 3.5]) {
+      for (const deg of [-12, 12, -25, 25, -38, 38, 0]) {
+        const a = yaw + (deg * Math.PI) / 180;
+        const x = p.x + Math.sin(a) * r, z = p.z + Math.cos(a) * r;
+        if (this.blockedWalk(x, z) || !this.freeLine(p.x, p.z, x, z)) continue;
+        const sc = Math.sin(a) * tx + Math.cos(a) * tz - Math.abs(deg) * 0.002;
+        if (!best || sc > best.sc) best = { x, z, sc };
+      }
+      if (best) break;
+    }
+    if (!best) return;
+    this.stars.unshift({ x: best.x, z: best.z, y: this.gnd(best.x, best.z) + 1.3, minY: 0, ph: Math.random() * 6, air: false, yInit: true });
+    if (this.stars.length > MAX) this.stars.length = MAX;
+  }
   /** techo más alto en el tramo (a..b), muestreado cada 10 m */
   private segSurf(ax: number, az: number, bx: number, bz: number) {
     const L = Math.hypot(bx - ax, bz - az);
@@ -241,6 +272,11 @@ export class Stars {
         else if (flying && this.offT > 1.8) regen = true; // en vuelo la próxima quedó fuera de cuadro: camino nuevo por delante
       }
       if (regen && goal) this.generate(goal);
+      // a pie: SIEMPRE al menos una estrella visible en cuadro (p.ej. dentro de un jardín cercado)
+      else if (!flying && goal && ctx.player.mode === 'walk') {
+        this.walkHiddenT = this.visibleWalk(p) ? 0 : this.walkHiddenT + 0.5;
+        if (this.walkHiddenT >= 1.5) { this.walkHiddenT = 0; this.addVisibleWalk(p, goal); }
+      }
     }
     this.collect(p, flying);
     this.place(dt);

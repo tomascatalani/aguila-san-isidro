@@ -130,7 +130,8 @@ export class Controls {
       return;
     }
     const k = this.keys;
-    let kx = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
+    // A/D = paso al costado. Las flechas ←/→ giran la vista: las lee el player directamente (no son movimiento)
+    let kx = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0);
     let ky = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
     if (kx && ky) { kx *= Math.SQRT1_2; ky *= Math.SQRT1_2; }
     let mx = kx + this.joyVec.x, my = ky + this.joyVec.y;

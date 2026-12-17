@@ -30,6 +30,8 @@ interface Mission {
   progress?(c: GameContext): number;
   /** cómo es el camino de estrellas: en el aire, a pie o escalera hacia arriba */
   kind?: 'fly' | 'walk' | 'up';
+  /** "¡Ya falta poco para …!" (guía de voz en los tramos largos) */
+  soon?: string;
   /** estrella gigante (modo libre): se cumple al tocarla */
   giant?: boolean;
   uid?: number;
@@ -58,6 +60,8 @@ export class Missions {
   sheet = el('div', 'ag-msheet');
   /** botón 🔊/🔇 (lo configura index) */
   soundBtn = el('button', 'ag-sound');
+  /** botón 🌍/🗺️ mapa real o dibujado (lo configura index) */
+  mapBtn = el('button', 'ag-mapbtn');
   private toggle = el('button', 'ag-missions-toggle');
   private card = el('button', 'ag-mcard');
   private cardVisual = el('span', 'ag-mcard-visual');
@@ -105,9 +109,9 @@ export class Missions {
 
   constructor() {
     const row = el('div', 'ag-mrow');
-    row.append(this.soundBtn, this.toggle);
+    row.append(this.mapBtn, this.soundBtn, this.toggle);
     this.card.append(this.cardVisual, this.arrow, this.bar, this.cardText);
-    for (const b of [this.card, this.toggle, this.soundBtn]) b.setAttribute('type', 'button');
+    for (const b of [this.card, this.toggle, this.soundBtn, this.mapBtn]) b.setAttribute('type', 'button');
     this.toggle.setAttribute('aria-label', 'Lista de misiones (para grandes: mantener apretado)');
     this.toggle.append(this.starEl, this.dots);
     this.root.append(row, this.card);
@@ -118,7 +122,7 @@ export class Missions {
     panel.append(el('h2', '', '⭐ Misiones'), close, this.list);
     this.sheet.append(panel);
     const stop = (e: Event) => e.stopPropagation();
-    for (const b of [this.toggle, this.card, this.soundBtn, panel]) b.addEventListener('pointerdown', stop);
+    for (const b of [this.toggle, this.card, this.soundBtn, this.mapBtn, panel]) b.addEventListener('pointerdown', stop);
     // ⭐ (para el adulto): toque largo abre la lista; con la lista abierta el fondo la tapa y cualquier toque afuera la cierra
     longPress(this.toggle, () => this.open(!this.isOpen));
     // tocar la tarjeta repite la misión en voz alta
@@ -179,11 +183,11 @@ export class Missions {
       const who = label(id);
       const color = (lm as Landmark & { color?: string }).color;
       return { icon: '🏠', face: id, color, text: `Volá a la casa de ${who}`, say: `¡Volá a la casa de ${who}!`, doneSay: `¡Llegaste a la casa de ${who}!`,
-        check: (g) => near(g, lm.x, lm.z, 70), target: () => lm, kind: 'fly' };
+        check: (g) => near(g, lm.x, lm.z, 70), target: () => lm, kind: 'fly', soon: `¡Ya falta poco para la casa de ${who}!` };
     };
     const place = (l: Landmark | undefined, icon: string, text: string, say: string, doneSay: string, r: number, extra?: (g: GameContext) => boolean): Spec | null => {
       if (!l) return null;
-      return { icon, text, say, doneSay, check: (g) => near(g, l.x, l.z, r) && g.player.mode === 'fly' && (!extra || extra(g)), target: () => l, kind: 'fly' };
+      return { icon, text, say, doneSay, check: (g) => near(g, l.x, l.z, r) && g.player.mode === 'fly' && (!extra || extra(g)), target: () => l, kind: 'fly', soon: '¡Ya falta poco, Almen!' };
     };
     const byId = (...ids: string[]) => ids.map((i) => lms.find((l) => l.id === i)).find(Boolean);
     const ids = npcs.map((n) => n.id);
@@ -199,14 +203,15 @@ export class Missions {
       { icon: '🦅', text: '¡Convertite en águila!', say: `¡${NAME}, tocá el águila para volar!`, doneSay: '¡Sos un águila!', check: (g) => g.player.mode === 'fly', target: () => null, kind: 'walk' },
       { icon: '☁️', text: 'Volá bien alto', say: '¡Subí bien alto, hasta las nubes!', doneSay: '¡Qué alto volaste!', check: (g) => g.player.mode === 'fly' && heightAboveGround(g) > 100, target: () => null,
         progress: (g) => (g.player.mode === 'walk' ? 0 : Math.max(0, Math.min(1, heightAboveGround(g) / 100))), kind: 'up' },
-      ...others.flatMap((o) => [home(o), findPerson(o)]),
-      place(this.cat, '⛪', 'Volvé a la Catedral', '¡Volá de vuelta a la Catedral!', '¡Llegaste a la Catedral!', 80, () => this.farFromCat),
-      place(rio, '🌊', 'Volá hasta el río', '¡Volá hasta el río!', '¡Llegaste al río!', 90),
-      dad ? home(dad) : null,
-      dad ? findPerson(dad) : null,
-      place(byId('hipodromo') ?? findLm(/hip[oó]dromo/i), '🐎', 'Volá hasta el Hipódromo', '¡Volá hasta los caballos del Hipódromo!', '¡Llegaste al Hipódromo!', 250),
+      // pedido del papá: primero mamá (vuelo largo, ~2,8 km: lo guían las estrellas, el pin y la voz)
       mom ? home(mom) : null,
       mom ? findPerson(mom) : null,
+      place(byId('hipodromo') ?? findLm(/hip[oó]dromo/i), '🐎', 'Volá hasta el Hipódromo', '¡Volá hasta los caballos del Hipódromo!', '¡Llegaste al Hipódromo!', 250),
+      dad ? home(dad) : null,
+      dad ? findPerson(dad) : null,
+      place(rio, '🌊', 'Volá hasta el río', '¡Volá hasta el río!', '¡Llegaste al río!', 90),
+      place(this.cat, '⛪', 'Volvé a la Catedral', '¡Volá de vuelta a la Catedral!', '¡Llegaste a la Catedral!', 80, () => this.farFromCat),
+      ...others.flatMap((o) => [home(o), findPerson(o)]),
     ];
 
     // Modo libre (después del trofeo): objetivos al azar, sin repetir el último
@@ -317,8 +322,26 @@ export class Missions {
     this.onSay(this.free.say, true, true);
   }
 
+  /** Voz de guía en los tramos largos (cada ~25 s). */
+  private guideT = 0;
+  private guideN = 0;
+  private guide(dt: number, ctx: GameContext) {
+    const m = this.cur;
+    const t = m?.target();
+    if (!m || !t || !this.announced || m.kind !== 'fly') { this.guideT = 0; return; }
+    const p = ctx.player.position;
+    const d = Math.hypot(t.x - p.x, t.z - p.z);
+    if (d < 120) { this.guideT = 0; return; }
+    if ((this.guideT += dt) < 25) return;
+    this.guideT = 0;
+    const soon = d < Math.max(450, this.startD * 0.35);
+    const lines = soon && m.soon ? [m.soon] : ctx.player.mode === 'walk' ? ['¡Tocá el águila y volá, Almen!'] : ['¡Seguí las estrellas, Almen!', '¡Muy bien, seguí volando!', '¡Mirá la flecha y las estrellas!'];
+    this.onSay(lines[this.guideN++ % lines.length], false, true);
+  }
+
   update(dt: number, ctx: GameContext) {
     this.followFocus(ctx, dt);
+    this.guide(dt, ctx);
     if (this.freeWait > 0 && (this.freeWait -= dt) <= 0) this.pickFree(ctx);
     this.acc += dt;
     if (this.acc >= 0.25) {

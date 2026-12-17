@@ -30,7 +30,10 @@ export const CSS = /* css */ `
 .ag-compass-strip i{position:absolute;top:4px;width:2px;height:7px;background:#9aa7c2;transform:translateX(-1px)}
 .ag-compass-center{position:absolute;left:50%;top:-2px;transform:translateX(-50%);width:0;height:0;
   border-left:9px solid transparent;border-right:9px solid transparent;border-top:12px solid #ff6b00}
-.ag-compass-target{position:absolute;top:50%;left:50%;font-size:22px;transform:translate(-50%,-50%);transition:opacity .3s;filter:drop-shadow(0 1px 1px #fff)}
+.ag-cmark{position:absolute;top:50%;left:50%;width:22px;height:22px;border-radius:50%;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.45);
+  display:flex;align-items:center;justify-content:center;font:900 13px/1 system-ui,sans-serif;transform:translate(-50%,-50%);z-index:1}
+.ag-phone .ag-cmark{width:20px;height:20px;font-size:12px}
+.ag-compass-target{z-index:2;position:absolute;top:50%;left:50%;font-size:22px;transform:translate(-50%,-50%);transition:opacity .3s;filter:drop-shadow(0 1px 1px #fff)}
 
 /* ---------- Lugar cercano (2 renglones: "Estás cerca de" + nombre) ---------- */
 .ag-place{position:absolute;display:flex;justify-content:center;opacity:0;transition:opacity .8s,transform .8s,bottom .6s;transform:translateY(8px);
@@ -83,7 +86,7 @@ export const CSS = /* css */ `
   display:flex;flex-direction:column;align-items:flex-end;gap:8px;width:min(270px,40vw)}
 .ag-touch.ag-phone .ag-missions{width:min(200px,34vw);gap:5px}
 .ag-mrow{display:flex;gap:8px;align-items:center}
-.ag-sound{pointer-events:auto;width:40px;height:40px;border-radius:50%;border:2px solid #fff;background:rgba(27,42,74,.6);font-size:18px;line-height:1;cursor:pointer;touch-action:manipulation;padding:0}
+.ag-sound,.ag-mapbtn{pointer-events:auto;width:40px;height:40px;border-radius:50%;border:2px solid #fff;background:rgba(27,42,74,.6);font-size:18px;line-height:1;cursor:pointer;touch-action:manipulation;padding:0}
 .ag-missions-toggle{pointer-events:auto;border:3px solid #ffd43b;border-radius:999px;padding:4px 14px;font:inherit;font-weight:900;font-size:18px;color:#fff;
   background:#1b2a4a;box-shadow:0 4px 10px rgba(0,0,0,.25);cursor:pointer;touch-action:manipulation;min-height:44px;white-space:nowrap}
 .ag-missions-toggle.ag-on{background:#ffd43b;color:#1b2a4a}
@@ -97,7 +100,7 @@ export const CSS = /* css */ `
 .ag-dots i.ag-on{background:#69db7c}
 .ag-missions-toggle.ag-on .ag-starcount{color:#1b2a4a;text-shadow:none}
 .ag-phone .ag-missions-toggle{font-size:15px;min-height:36px;padding:2px 10px}
-.ag-phone .ag-sound{width:34px;height:34px;font-size:15px}
+.ag-phone .ag-sound,.ag-phone .ag-mapbtn{width:34px;height:34px;font-size:15px}
 .ag-mcard{pointer-events:auto;position:relative;display:grid;grid-template-columns:1fr auto;align-items:center;justify-items:center;gap:6px 8px;width:100%;
   padding:10px 12px 8px;border:4px solid #fff;border-radius:24px;background:rgba(255,255,255,.95);box-shadow:0 4px 14px rgba(0,0,0,.3);
   font:inherit;color:#5c6b8a;cursor:pointer;touch-action:manipulation}
@@ -183,6 +186,10 @@ export const CSS = /* css */ `
 .ag-star-arrow.ag-show{opacity:1}
 .ag-star-arrow svg{width:100%;height:100%;display:block;animation:ag-arrowpulse .9s ease-in-out infinite}
 @keyframes ag-arrowpulse{50%{transform:translateX(7px) scale(1.15)}}
+.ag-joy-up{position:absolute;left:50%;top:0;font-size:44px;opacity:0;pointer-events:none;transform:translate(-50%,10px);filter:drop-shadow(0 2px 3px rgba(0,0,0,.4))}
+.ag-joy-up.ag-show{animation:ag-joyup 1s ease-in-out 4}
+@keyframes ag-joyup{0%{opacity:0;transform:translate(-50%,30px)}40%{opacity:1}100%{opacity:0;transform:translate(-50%,-40px)}}
+.ag-mapbtn.ag-dim{opacity:.45}
 .ag-confetti{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 
 /* ---------- Botones de acción ---------- */
@@ -318,7 +325,7 @@ export const CSS = /* css */ `
 .ag-short .ag-mcard-text{display:none}
 .ag-short .ag-mcard-bar{height:7px}
 .ag-short .ag-missions-toggle{font-size:13px;min-height:32px}
-.ag-short .ag-sound{width:30px;height:30px;font-size:13px}
+.ag-short .ag-sound,.ag-short .ag-mapbtn{width:30px;height:30px;font-size:13px}
 .ag-touch.ag-short .ag-place{left:calc(var(--sal) + 150px)}
 .ag-short .ag-look-hint{display:none}
 
@@ -348,8 +355,8 @@ export const CSS = /* css */ `
 .ag-rotate-stay::before{content:"";position:absolute;inset:0;background:rgba(255,255,255,.35);transform-origin:left;transform:scaleX(var(--p,0))}
 .ag-rotate-stay span{position:relative}
 /* Toque largo: anillo de progreso alrededor de ⭐ y 🔊 */
-.ag-sound,.ag-missions-toggle{position:relative}
-.ag-sound.ag-holding::after,.ag-missions-toggle.ag-holding::after{content:"";position:absolute;inset:-7px;border-radius:999px;pointer-events:none;
+.ag-sound,.ag-mapbtn,.ag-missions-toggle{position:relative}
+.ag-sound.ag-holding::after,.ag-mapbtn.ag-holding::after,.ag-missions-toggle.ag-holding::after{content:"";position:absolute;inset:-7px;border-radius:999px;pointer-events:none;
   background:conic-gradient(#ffd43b calc(var(--p,0) * 1turn),rgba(255,255,255,.25) 0);
   -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 4px));mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 4px))}
 .ag-missions-toggle.ag-holding::after{border-radius:999px;-webkit-mask:none;mask:none;inset:auto 6px -7px 6px;height:5px;
