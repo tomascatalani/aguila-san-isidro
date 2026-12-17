@@ -92,9 +92,10 @@ export function createPlayer(): PlayerApi {
   let camInit = false;
   let glideSign = 1;
   const kbKeys = new Set<string>();
+  let kbWalk = false, kbStraightT = 0;
   let lastBaseFov = BASE_FOV;
   const tune = { flyDist: 2.4, flyPitch: 0.34 }; // cerca y un poco desde arriba: águila ≥20% del alto en celular apaisado
-  const KB_TURN = 1.8; // rad/s: giro con A/D o flechas (la cámara acompaña)
+  const KB_TURN = 1.75; // rad/s: ←/→ giran la vista (~100°/s): giro con A/D o flechas (la cámara acompaña)
   let focusReq: { x: number; z: number; t: number; yaw: number; side: number; replan: number; npc: string | null; npcT: number } | null = null;
   let reframeT = 0; // tras volver a ser nena: encuadre normal de a pie en ~1 s
   const WALK_PITCH = 0.15;
@@ -496,20 +497,25 @@ export function createPlayer(): PlayerApi {
 
     // Marco de control: el stick se interpreta relativo a ctrlYaw (= cámara al empezar a empujar).
     // De costado ctrlYaw sigue lento a la cámara -> curva amplia y estable; hacia atrás no la sigue -> va recto.
-    // PC: A/D y flechas izquierda/derecha GIRAN (nena + cámara juntas), W/S van adelante/atrás.
-    // W solo = caminar; Shift = correr. En celular (joystick) sigue el control relativo a la cámara.
-    const kbx = (kbKeys.has('KeyD') || kbKeys.has('ArrowRight') ? 1 : 0) - (kbKeys.has('KeyA') || kbKeys.has('ArrowLeft') ? 1 : 0);
+    // PC (teclado): W/S y ↑/↓ avanzan/retroceden, A/D = paso lateral SIN girar la vista; ←/→ giran la
+    // VISTA (~100°/s). Todo relativo a la cámara; la cámara de seguimiento automática queda para el joystick.
+    const kA = kbKeys.has('KeyA'), kD = kbKeys.has('KeyD'), kL = kbKeys.has('ArrowLeft'), kR = kbKeys.has('ArrowRight');
+    const kbx = (kD ? 1 : 0) - (kA ? 1 : 0);
     const kby = (kbKeys.has('KeyW') || kbKeys.has('ArrowUp') ? 1 : 0) - (kbKeys.has('KeyS') || kbKeys.has('ArrowDown') ? 1 : 0);
-    const kbSteer = kbx !== 0 && Math.sign(mx) === kbx && Math.abs(mx) > 0.6;
-    const kbFwd = kby !== 0 && Math.sign(my) === kby && Math.abs(my) > 0.6;
-    if (kbSteer) {
-      const t = kby < 0 ? -kbx : kbx; // marcha atrás: giro como un auto
-      camYaw = wrap(camYaw + t * KB_TURN * (kby !== 0 ? 0.8 : 1) * (inp.sprint ? 0.85 : 1) * dt);
-      ctrlYaw = camYaw; stickIdle = 0; lookIdle = Math.max(lookIdle, 3); focusReq = null; reframeT = 0;
+    const kbTurn = (kR ? 1 : 0) - (kL ? 1 : 0);
+    // el teclado manda solo si la UI está pasando movimiento (si la UI está deshabilitada, move = 0)
+    kbWalk = (kbx !== 0 || kby !== 0 || kbTurn !== 0) && Math.hypot(mx, my) > 0.3;
+    if (kbWalk && kbTurn !== 0) {
+      camYaw = wrap(camYaw + kbTurn * KB_TURN * dt);
+      lookIdle = 0; focusReq = null; reframeT = 0;
     }
-    let mxE = kbSteer ? 0 : mx, myE = kbSteer ? (kby !== 0 ? kby : 0) : my;
-    if (kbFwd || kbSteer) myE *= 0.7; // teclado: W = caminar (el botón/Shift corre)
-    if (kbSteer && kby === 0) facing = wrap(facing + wrap(camYaw - facing) * damp(10, dt)); // gira en el lugar
+    let mxE = mx, myE = my;
+    if (kbWalk) {
+      const l = Math.hypot(kbx, kby) || 1;
+      mxE = (kbx / l) * 0.7; myE = (kby / l) * 0.7; // teclado: caminar (Shift corre)
+      ctrlYaw = camYaw; // paso lateral en línea recta respecto de la vista actual
+      if (kbx === 0 && kby > 0) kbStraightT += dt; else kbStraightT = 0;
+    } else kbStraightT = 0;
     const stick = Math.hypot(mxE, myE);
     if (stick < 0.15) { stickIdle += dt; if (stickIdle > 0.15) ctrlYaw = camYaw; }
     else {
@@ -588,11 +594,32 @@ export function createPlayer(): PlayerApi {
     // horizontal, deslizando contra paredes
     const nx = pos.x + vel.x * dt, nz = pos.z + vel.z * dt;
     // el agua del río también frena (no se mete caminando)
-    const stop = (x: number, z: number) => blockedAt(x, z, pos.y) || (grounded && isWaterAt(x, z) && !isWaterAt(pos.x, pos.z));
+    // si ya está rozando un obstáculo (p.ej. un banco que apareció pegado), no quedar presa: se permite
+    // cualquier paso que no la meta más adentro
+    const ringHits = (x: number, z: number) => { let n = 0; for (const [dx, dz] of RING) { const px = x + dx * BODY_R, pz = z + dz * BODY_R; if (isBlk(px, pz) && pos.y < solid(px, pz) - 0.6) n++; } return n; };
+    const hereHits = ringHits(pos.x, pos.z);
+    const stop = (x: number, z: number) =>
+      (hereHits > 0 ? (blockedAt(x, z, pos.y, 0) || ringHits(x, z) > hereHits) : blockedAt(x, z, pos.y)) ||
+      (grounded && isWaterAt(x, z) && !isWaterAt(pos.x, pos.z));
     if (!stop(nx, nz)) { pos.x = nx; pos.z = nz; }
     else if (!stop(nx, pos.z)) { pos.x = nx; vel.z = 0; }
     else if (!stop(pos.x, nz)) { pos.z = nz; vel.x = 0; }
-    else { vel.x = 0; vel.z = 0; }
+    else {
+      // trabada contra un borde irregular (cantero, banco en diagonal): probar girando la dirección
+      let moved = false;
+      const sp = Math.hypot(vel.x, vel.z);
+      if (sp > 0.2) {
+        const a0 = Math.atan2(vel.x, -vel.z);
+        for (const da of [0.5, 0.9, 1.3, 1.6, 2.0]) {
+          for (const sg of [glideSign, -glideSign]) {
+            const a = a0 + sg * da, tx = pos.x + Math.sin(a) * sp * dt, tz = pos.z - Math.cos(a) * sp * dt;
+            if (!stop(tx, tz)) { pos.x = tx; pos.z = tz; glideSign = sg; moved = true; break; }
+          }
+          if (moved) break;
+        }
+      }
+      if (!moved) { vel.x = 0; vel.z = 0; }
+    }
     const bx = pos.x, bz = pos.z;
     clampBounds(pos, 0.5);
     if (bx !== pos.x) vel.x = 0;
@@ -616,7 +643,14 @@ export function createPlayer(): PlayerApi {
     // arranque suave (~0,4 s), más lenta cuanto menor el ángulo, máx ~60°/s. El dedo de mirar manda (pausa 2 s).
     if (stick > 0.15 && hs > 0.4 && grounded) followRamp = Math.min(1, followRamp + dt / 0.4);
     else followRamp = Math.max(0, followRamp - dt / 0.25);
-    if (lookIdle > 2 && followRamp > 0) {
+    if (kbWalk) {
+      // teclado: la vista no gira sola; solo se recentra MUY suave detrás al avanzar recto con W
+      if (kbStraightT > 1.5 && lookIdle > 1.5) {
+        const d = wrap(facing - camYaw);
+        camYaw = wrap(camYaw + Math.sign(d) * Math.min(Math.abs(d), 0.3 * dt));
+        ctrlYaw = camYaw;
+      }
+    } else if (lookIdle > 2 && followRamp > 0) {
       const d = wrap(facing - camYaw);
       const rate = Math.min(1.1, 1.15 * Math.abs(d)) * smooth(0, 1, followRamp);
       camYaw = wrap(camYaw + Math.sign(d) * Math.min(Math.abs(d), rate * dt));
@@ -922,7 +956,7 @@ export function createPlayer(): PlayerApi {
       whiskerT = 0;
       if (allowed < wantDist * 0.7) {
         let best = allowed, by = 0, bp = camPitchAuto;
-        const opts = lookIdle > 0.6 ? WHISKERS : WHISKERS_PITCH;
+        const opts = lookIdle > 0.6 && !kbWalk ? WHISKERS : WHISKERS_PITCH; // con teclado la vista no gira sola
         for (const [oy, op] of opts) {
           const pp = clamp(camPitch + op, CAM_PITCH_MIN, CAM_PITCH_MAX);
           const a = clipDistance(camTarget, backDir(camYaw + oy, pp, _back), wantDist, g0);
@@ -938,6 +972,7 @@ export function createPlayer(): PlayerApi {
       }
     }
     if (flyingCam) { wantYawAuto = 0; wantPitchAuto = 0; }
+    if (kbWalk) wantYawAuto = 0;
     // el corrimiento de costado se aplica al yaw de la cámara (máx ~70°/s), así el control coincide con lo que se ve
     if (wantYawAuto !== 0) {
       const stepY = Math.sign(wantYawAuto) * Math.min(Math.abs(wantYawAuto), 1.2 * dt);
@@ -1113,7 +1148,7 @@ export function createPlayer(): PlayerApi {
   };
   // diagnóstico (no forma parte del contrato)
   Object.defineProperty(api, 'debug', {
-    get: () => ({ landing: !!land, pitch, bank, camYaw, camPitch, camDist, camPitchAuto, grounded, anim: curAnim, fov, camPos: camPos.toArray(), girlVisible: girlHolder.visible, girlAlpha, baseFovNow: lastBaseFov, objs: { girl: girlHolder, eagle: eagleHolder }, tune, avoidSide, climbAssist, sideL, sideR, needS }),
+    get: () => ({ landing: !!land, pitch, bank, camYaw, camPitch, camDist, camPitchAuto, grounded, anim: curAnim, fov, camPos: camPos.toArray(), girlVisible: girlHolder.visible, girlAlpha, baseFovNow: lastBaseFov, objs: { girl: girlHolder, eagle: eagleHolder }, tune, kbWalk, avoidSide, climbAssist, sideL, sideR, needS }),
   });
   return api;
 }
