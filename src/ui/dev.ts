@@ -45,6 +45,14 @@ const world: WorldApi = {
   roads,
   landmarks,
 };
+// mapa real / dibujado (contrato de WorldApi): disponible a los 2 s, salvo ?nomap
+if (!params.has('nomap')) {
+  const w = world as WorldApi & { mapStyle?: 'real' | 'dibujado'; realAvailable?: boolean; setMapStyle?: (s: 'real' | 'dibujado') => void };
+  w.mapStyle = 'real';
+  w.realAvailable = false;
+  w.setMapStyle = (st) => { w.mapStyle = st; (window as unknown as { __mapCalls: string[] }).__mapCalls = [...((window as unknown as { __mapCalls?: string[] }).__mapCalls ?? []), st]; };
+  setTimeout(() => { w.realAvailable = true; }, 2000);
+}
 
 class FakePlayer implements PlayerApi {
   position = new THREE.Vector3(0, 10, 30);

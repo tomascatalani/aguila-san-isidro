@@ -34,7 +34,7 @@ export function createUi(): UiApi & UiExtras {
   const joyHint = el('div', 'ag-joy-up', '⬆️');
   joy.append(joyHint);
   const lookHint = el('div', 'ag-look-hint', '👉 Deslizá acá<br>para mirar');
-  const help = el('div', 'ag-help', '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> mover · <kbd>←</kbd><kbd>→</kbd><span class="ag-hl"> o mouse</span> girar · <kbd>Espacio</kbd> saltar · <kbd>Shift</kbd> correr · <kbd>E</kbd> águila<span class="ag-hl"> · <kbd>Esc</kbd> soltar mouse</span>');
+  const help = el('div', 'ag-help', '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> mover · <kbd>←</kbd><kbd>→</kbd><span class="ag-hl"> o mouse</span> girar · <kbd>Espacio</kbd> saltar · <kbd>Shift</kbd> correr · <kbd>E</kbd> águila<span class="ag-hl"> · <kbd>M</kbd> mapa · <kbd>Esc</kbd> soltar mouse</span>');
 
   const compass = new Compass();
   const minimap = new Minimap();
@@ -185,6 +185,28 @@ export function createUi(): UiApi & UiExtras {
   };
   syncSound();
   // toque largo; el silencio dura sólo esta sesión
+  // Mapa real / dibujado a pie (para el adulto). En vuelo siempre real: el botón se ve atenuado.
+  const mapBtn = missions.mapBtn;
+  mapBtn.style.display = 'none';
+  let mapAcc = 1;
+  const mapOk = () => !!ctx && ctx.world.realAvailable === true && typeof ctx.world.setMapStyle === 'function';
+  const syncMap = () => {
+    const real = (ctx?.world.mapStyle ?? 'real') === 'real';
+    mapBtn.textContent = real ? '🌍' : '🗺️';
+    mapBtn.setAttribute('aria-label', real ? 'Mapa real (cambiar a dibujado)' : 'Mapa dibujado (cambiar a real)');
+    mapBtn.title = real ? 'Mapa real · M cambia a dibujado' : 'Mapa dibujado · M cambia a real';
+  };
+  const toggleMap = () => {
+    if (!mapOk()) return;
+    const real = (ctx!.world.mapStyle ?? 'real') === 'real';
+    try { ctx!.world.setMapStyle!(real ? 'dibujado' : 'real'); } catch { /* */ }
+    sfx.tap(); syncMap();
+  };
+  longPress(mapBtn, toggleMap, 600, { mouseClick: true });
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'KeyM' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || !playing || !controls.enabled) return;
+    toggleMap();
+  });
   longPress(missions.soundBtn, () => { voice.setEnabled(!voice.enabled); if (voice.enabled) voice.say('¡Hola!', { prio: 2, force: true }); syncSound(); });
 
   function placeHand() {
@@ -280,6 +302,13 @@ export function createUi(): UiApi & UiExtras {
       }
       if (bannerT > 0 && (bannerT -= dt) <= 0) { banner.classList.remove('ag-show'); root.classList.remove('ag-celebrating'); }
       confetti.update(dt);
+      if ((mapAcc += dt) >= 1) {
+        mapAcc = 0;
+        const okMap = mapOk();
+        mapBtn.style.display = okMap ? '' : 'none';
+        if (okMap) syncMap();
+      }
+      mapBtn.classList.toggle('ag-dim', p.mode !== 'walk');
       if (!controls.enabled) return;
       if (lookHintT > 0 && ((lookHintT -= dt) <= 0 || p.mode !== 'walk')) hideLookHint();
       const lms = ctx.world.landmarks ?? [];

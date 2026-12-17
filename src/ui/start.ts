@@ -42,14 +42,16 @@ export class StartScreen {
         <p><span class="ag-i">👀</span><kbd>←</kbd><kbd>→</kbd> o mouse: girar la vista</p>
         <p><span class="ag-i">⬆️</span><kbd>Espacio</kbd> saltar / aletear · <kbd>Enter</kbd> jugar</p>
         <p><span class="ag-i">💨</span><kbd>Shift</kbd> correr / bajar en picada</p>
-        <p><span class="ag-i">🦅</span><kbd>E</kbd> ¡águila! / volver</p></div>
+        <p><span class="ag-i">🦅</span><kbd>E</kbd> ¡águila! / volver</p>
+        <p><span class="ag-i">🌍</span><kbd>M</kbd> o botón 🌍: piso con mapa real / dibujado</p></div>
       <div class="ag-card ag-card-touch"><h3>📱 En el celular (acostado)</h3>
         <p><span class="ag-i">👈</span>Dedo a la izquierda: caminar</p>
         <p><span class="ag-i">👉</span>Deslizá a la derecha: mirar</p>
         <p><span class="ag-i">🦅</span>Botón naranja: ¡águila!</p>
         <p><span class="ag-i">⬆️</span>Botón azul: saltar / aletear</p>
         <p><span class="ag-i">💨</span>Botón verde: correr / picada</p>
-        <p><span class="ag-i">⭐</span>Lista de misiones · 🔊 voz</p></div></div>`;
+        <p><span class="ag-i">⭐</span>Lista de misiones · 🔊 voz</p>
+        <p><span class="ag-i">🌍</span>Mantener apretado 🌍: piso real / dibujado</p></div></div>`;
     const credit = el('div', 'ag-credit', 'Mapa © colaboradores de OpenStreetMap · Imágenes Esri World Imagery');
     // contenido en una columna con márgenes automáticos: centrado si entra, desplazable si no
     const col = el('div', 'ag-start-col');

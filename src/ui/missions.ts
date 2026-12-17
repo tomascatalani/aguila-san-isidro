@@ -60,6 +60,8 @@ export class Missions {
   sheet = el('div', 'ag-msheet');
   /** botón 🔊/🔇 (lo configura index) */
   soundBtn = el('button', 'ag-sound');
+  /** botón 🌍/🗺️ mapa real o dibujado (lo configura index) */
+  mapBtn = el('button', 'ag-mapbtn');
   private toggle = el('button', 'ag-missions-toggle');
   private card = el('button', 'ag-mcard');
   private cardVisual = el('span', 'ag-mcard-visual');
@@ -107,9 +109,9 @@ export class Missions {
 
   constructor() {
     const row = el('div', 'ag-mrow');
-    row.append(this.soundBtn, this.toggle);
+    row.append(this.mapBtn, this.soundBtn, this.toggle);
     this.card.append(this.cardVisual, this.arrow, this.bar, this.cardText);
-    for (const b of [this.card, this.toggle, this.soundBtn]) b.setAttribute('type', 'button');
+    for (const b of [this.card, this.toggle, this.soundBtn, this.mapBtn]) b.setAttribute('type', 'button');
     this.toggle.setAttribute('aria-label', 'Lista de misiones (para grandes: mantener apretado)');
     this.toggle.append(this.starEl, this.dots);
     this.root.append(row, this.card);
@@ -120,7 +122,7 @@ export class Missions {
     panel.append(el('h2', '', '⭐ Misiones'), close, this.list);
     this.sheet.append(panel);
     const stop = (e: Event) => e.stopPropagation();
-    for (const b of [this.toggle, this.card, this.soundBtn, panel]) b.addEventListener('pointerdown', stop);
+    for (const b of [this.toggle, this.card, this.soundBtn, this.mapBtn, panel]) b.addEventListener('pointerdown', stop);
     // ⭐ (para el adulto): toque largo abre la lista; con la lista abierta el fondo la tapa y cualquier toque afuera la cierra
     longPress(this.toggle, () => this.open(!this.isOpen));
     // tocar la tarjeta repite la misión en voz alta
