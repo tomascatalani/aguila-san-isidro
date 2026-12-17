@@ -68,7 +68,8 @@ export function createUi(): UiApi & UiExtras {
   const voice = new Voice();
 
   const pin = new TargetPin();
-  hud.append(pin.root, joy, lookHint, minimap.root, gauges.root, compass.root, place.root, missions.root, help, actions, tuto, banner, missions.sheet);
+  const stars = new Stars();
+  hud.append(pin.root, stars.arrowEl, joy, lookHint, minimap.root, gauges.root, compass.root, place.root, missions.root, help, actions, tuto, banner, missions.sheet);
   root.append(layer, hud, confetti.root, start.root, rotate);
 
   const controls = new Controls(layer, joy, knob);
@@ -154,7 +155,6 @@ export function createUi(): UiApi & UiExtras {
     mainBtn.classList.remove('ag-hint'); void mainBtn.offsetWidth; mainBtn.classList.add('ag-hint');
   };
   // Estrellas para juntar
-  const stars = new Stars();
   const NUM = ['', 'Diez', 'Veinte', 'Treinta', 'Cuarenta', 'Cincuenta', 'Sesenta', 'Setenta', 'Ochenta', 'Noventa', 'Cien'];
   let lastTens = 0;
   const starCount = (n: number) => {

@@ -179,6 +179,10 @@ export const CSS = /* css */ `
 .ag-pin-house{position:absolute;right:-12%;top:-12%;width:42%;height:42%;transform:rotate(45deg);background:#fff;border-radius:50%;display:flex;align-items:center;justify-content:center;box-shadow:0 1px 4px rgba(0,0,0,.3)}
 .ag-pin-house svg{width:80%;height:80%}
 @keyframes ag-bob{0%,100%{margin-bottom:0}50%{margin-bottom:8px}}
+.ag-star-arrow{position:absolute;left:-24px;top:-24px;width:48px;height:48px;pointer-events:none;opacity:0;transition:opacity .3s;z-index:3;filter:drop-shadow(0 2px 4px rgba(0,0,0,.45))}
+.ag-star-arrow.ag-show{opacity:1}
+.ag-star-arrow svg{width:100%;height:100%;display:block;animation:ag-arrowpulse .9s ease-in-out infinite}
+@keyframes ag-arrowpulse{50%{transform:translateX(7px) scale(1.15)}}
 .ag-confetti{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 
 /* ---------- Botones de acción ---------- */
