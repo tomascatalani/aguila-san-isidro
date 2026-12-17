@@ -30,7 +30,10 @@ export const CSS = /* css */ `
 .ag-compass-strip i{position:absolute;top:4px;width:2px;height:7px;background:#9aa7c2;transform:translateX(-1px)}
 .ag-compass-center{position:absolute;left:50%;top:-2px;transform:translateX(-50%);width:0;height:0;
   border-left:9px solid transparent;border-right:9px solid transparent;border-top:12px solid #ff6b00}
-.ag-compass-target{position:absolute;top:50%;left:50%;font-size:22px;transform:translate(-50%,-50%);transition:opacity .3s;filter:drop-shadow(0 1px 1px #fff)}
+.ag-cmark{position:absolute;top:50%;left:50%;width:22px;height:22px;border-radius:50%;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.45);
+  display:flex;align-items:center;justify-content:center;font:900 13px/1 system-ui,sans-serif;transform:translate(-50%,-50%);z-index:1}
+.ag-phone .ag-cmark{width:20px;height:20px;font-size:12px}
+.ag-compass-target{z-index:2;position:absolute;top:50%;left:50%;font-size:22px;transform:translate(-50%,-50%);transition:opacity .3s;filter:drop-shadow(0 1px 1px #fff)}
 
 /* ---------- Lugar cercano (2 renglones: "Estás cerca de" + nombre) ---------- */
 .ag-place{position:absolute;display:flex;justify-content:center;opacity:0;transition:opacity .8s,transform .8s,bottom .6s;transform:translateY(8px);

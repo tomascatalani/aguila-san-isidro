@@ -2,7 +2,7 @@
 import type { GameContext, PlayerMode, UiApi } from '../core/types';
 import { CSS } from './styles';
 import { Controls } from './input';
-import { Compass, Gauges, Minimap, PlaceToast, el, watchSize } from './hud';
+import { Compass, Gauges, Minimap, PlaceToast, el, familyMarks, watchSize } from './hud';
 import { Missions } from './missions';
 import { StartScreen } from './start';
 import { Confetti, sfx, unlockAudio } from './fx';
@@ -293,7 +293,7 @@ export function createUi(): UiApi & UiExtras {
         if (controls.touchMode) { joyHint.classList.remove('ag-show'); void joyHint.offsetWidth; joyHint.classList.add('ag-show'); setTimeout(() => joyHint.classList.remove('ag-show'), 4000); }
       }
       stars.update(dt, missions.starGoal());
-      compass.update(p.heading, p.position.x, p.position.z, target);
+      compass.update(p.heading, p.position.x, p.position.z, target, familyMarks(lms));
       minimap.update(dt, ctx, lms, target);
       gauges.update(dt, ctx);
       place.update(dt, ctx, lms);
