@@ -30,8 +30,11 @@ export function createUi(): UiApi & UiExtras {
   const hud = el('div', 'ag-hud');
   const joy = el('div', 'ag-joy ag-ghost', '<div class="ag-joy-knob"></div><div class="ag-joy-hint">👆 Tocá y mové</div>');
   const knob = joy.firstElementChild as HTMLElement;
+  // flechita que sube sobre el joystick: "empujá para adelante"
+  const joyHint = el('div', 'ag-joy-up', '⬆️');
+  joy.append(joyHint);
   const lookHint = el('div', 'ag-look-hint', '👉 Deslizá acá<br>para mirar');
-  const help = el('div', 'ag-help', '<span class="ag-hl">Hacé <b>clic</b> para mirar con el mouse · </span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> mover · <kbd>Espacio</kbd> saltar · <kbd>Shift</kbd> correr · <kbd>E</kbd> águila<span class="ag-hl"> · <kbd>Esc</kbd> soltar mouse</span>');
+  const help = el('div', 'ag-help', '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> mover · <kbd>←</kbd><kbd>→</kbd><span class="ag-hl"> o mouse</span> girar · <kbd>Espacio</kbd> saltar · <kbd>Shift</kbd> correr · <kbd>E</kbd> águila<span class="ag-hl"> · <kbd>Esc</kbd> soltar mouse</span>');
 
   const compass = new Compass();
   const minimap = new Minimap();
@@ -109,6 +112,7 @@ export function createUi(): UiApi & UiExtras {
 
   let ctx: GameContext | null = null;
   let lastMode: PlayerMode | '' = '';
+  let taughtFast = false, fastT = 0;
 
   controls.onTransform = () => {
     if (!ctx) return;
@@ -282,6 +286,12 @@ export function createUi(): UiApi & UiExtras {
       missions.update(dt, ctx);
       const target = missions.currentTarget();
       pin.update(ctx, missions.current);
+      // una vez: en el primer tramo largo, enseñar que empujando hacia adelante vuela más rápido
+      if (!taughtFast && p.mode === 'fly' && missions.current?.kind === 'fly' && missions.current.target() && (fastT += dt) > 4) {
+        taughtFast = true;
+        voice.say(controls.touchMode ? '¡Empujá el dedito para adelante y volás más rápido!' : '¡Apretá la W y volás más rápido!', { prio: 1, force: true });
+        if (controls.touchMode) { joyHint.classList.remove('ag-show'); void joyHint.offsetWidth; joyHint.classList.add('ag-show'); setTimeout(() => joyHint.classList.remove('ag-show'), 4000); }
+      }
       stars.update(dt, missions.starGoal());
       compass.update(p.heading, p.position.x, p.position.z, target);
       minimap.update(dt, ctx, lms, target);

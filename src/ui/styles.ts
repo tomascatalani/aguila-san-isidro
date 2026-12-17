@@ -183,6 +183,9 @@ export const CSS = /* css */ `
 .ag-star-arrow.ag-show{opacity:1}
 .ag-star-arrow svg{width:100%;height:100%;display:block;animation:ag-arrowpulse .9s ease-in-out infinite}
 @keyframes ag-arrowpulse{50%{transform:translateX(7px) scale(1.15)}}
+.ag-joy-up{position:absolute;left:50%;top:0;font-size:44px;opacity:0;pointer-events:none;transform:translate(-50%,10px);filter:drop-shadow(0 2px 3px rgba(0,0,0,.4))}
+.ag-joy-up.ag-show{animation:ag-joyup 1s ease-in-out 4}
+@keyframes ag-joyup{0%{opacity:0;transform:translate(-50%,30px)}40%{opacity:1}100%{opacity:0;transform:translate(-50%,-40px)}}
 .ag-confetti{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 
 /* ---------- Botones de acción ---------- */
