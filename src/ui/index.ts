@@ -173,7 +173,13 @@ export function createUi(): UiApi & UiExtras {
     }
   };
   stars.onCollect = (n, streak) => { sfx.chime(streak); starCount(n); };
-  stars.onGiant = () => { sfx.bigStar(); missions.giantCollected(); starCount(stars.count); };
+  stars.onGiant = (id) => {
+    sfx.bigStar();
+    if (id === 'goal') missions.giantCollected();
+    else { missions.bonusCollected(id); voice.say('¡Diez estrellas de una! ¡Bravo, Almen!', { prio: 1, force: true }); confetti.burst(120); }
+    starCount(stars.count);
+  };
+  stars.onGiantSeen = () => voice.say('¡Mirá la estrella gigante!', { prio: 1, force: true });
   missions.onSay = (text, important, force) => voice.say(text, { prio: important ? 2 : 1, force });
   place.onPlace = (l, owner) => voice.say(owner ? `¡Mirá! La casa de ${owner}` : `¡Mirá! ${l.name}`, { prio: 0, repeatAfter: 90 });
 
@@ -190,8 +196,10 @@ export function createUi(): UiApi & UiExtras {
   mapBtn.style.display = 'none';
   let mapAcc = 1;
   const mapOk = () => !!ctx && ctx.world.realAvailable === true && typeof ctx.world.setMapStyle === 'function';
+  let mapPending = 0, mapFailedAt = -Infinity; // pedido de mapa real que todavía carga / falló
   const syncMap = () => {
-    const real = (ctx?.world.mapStyle ?? 'real') === 'real';
+    const real = mapPending ? true : (ctx?.world.mapStyle ?? 'real') === 'real';
+    mapBtn.classList.toggle('ag-loading', !!mapPending);
     mapBtn.textContent = real ? '🌍' : '🗺️';
     mapBtn.setAttribute('aria-label', real ? 'Mapa real (cambiar a dibujado)' : 'Mapa dibujado (cambiar a real)');
     mapBtn.title = real ? 'Mapa real · M cambia a dibujado' : 'Mapa dibujado · M cambia a real';
@@ -200,6 +208,8 @@ export function createUi(): UiApi & UiExtras {
     if (!mapOk()) return;
     const real = (ctx!.world.mapStyle ?? 'real') === 'real';
     try { ctx!.world.setMapStyle!(real ? 'dibujado' : 'real'); } catch { /* */ }
+    // pasar a real puede tardar (en celular el mapa real se carga recién cuando se pide): anillo girando hasta que llegue
+    mapPending = !real && ctx!.world.mapStyle !== 'real' ? performance.now() : 0;
     sfx.tap(); syncMap();
   };
   longPress(mapBtn, toggleMap, 600, { mouseClick: true });
@@ -304,7 +314,16 @@ export function createUi(): UiApi & UiExtras {
       confetti.update(dt);
       if ((mapAcc += dt) >= 1) {
         mapAcc = 0;
-        const okMap = mapOk();
+        if (mapPending) {
+          const w = ctx.world;
+          if (w.mapStyle === 'real') mapPending = 0; // llegó
+          else if (performance.now() - mapPending > 60000 || w.realAvailable === false) {
+            // no llegó: el botón vuelve a 🗺️ y no se rompe nada
+            mapPending = 0; mapFailedAt = performance.now();
+            try { if (w.mapStyle !== 'dibujado') w.setMapStyle?.('dibujado'); } catch { /* */ }
+          }
+        }
+        const okMap = mapOk() || (typeof ctx.world.setMapStyle === 'function' && (mapPending > 0 || performance.now() - mapFailedAt < 5000));
         mapBtn.style.display = okMap ? '' : 'none';
         if (okMap) syncMap();
       }
