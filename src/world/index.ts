@@ -54,7 +54,7 @@ class World implements WorldApi {
   /** colisiones desde la malla de Google (modo mundo real) */
   private gcol: GCollide | null = null;
   private gDebug: HTMLDivElement | null = null;
-  private gDebugT = 0; private gLogT = 0;
+  private gDebugT = 0; private gLogT = 0; private gWin: [number, number][] = [];
   private params = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
   private water!: THREE.Mesh;
   private waterNormal!: THREE.Texture;
@@ -276,7 +276,7 @@ class World implements WorldApi {
       // por defecto vale cualquier tesela activa (es lo que se ve); ?gerr=N exige teselas con error ≤ N m
       const maxErr = Number(this.params.get('gerr') ?? '') || 1e9;
       this.gcol = new GCollide(g.rays, (x, z) => this.bakedGround(x, z), g.isActive, { maxErr });
-      g.onChange = (box) => this.gcol?.invalidate(box);
+      g.onChange = (box) => { this.gcol?.invalidate(box); this.gDirect.clear(); this.gSafeG.clear(); this.gSafeS.clear(); };
       this.tilesMode = this.params.get('tiles') === 'google' ? 'google' : 'hybrid';
       this.googleT = performance.now();
     } catch (e) { console.warn('3D Tiles no disponibles: mapa dibujado', e); this.google = null; this.googleFailed = true; this.tilesMode = 'osm'; }
@@ -294,7 +294,8 @@ class World implements WorldApi {
     // teselas: se actualizan si se muestran, si se van a mostrar, o si está por despegar (que estén listas)
     const busy = this.googleActive || wantReal || camH > 6 || !g.aligned;
     const hq = !this.low;
-    g.tiles.errorTarget = camH < 40 ? (hq ? 4 : 10) : camH < 150 ? (hq ? 8 : 18) : (hq ? 12 : 26);
+    g.tiles.errorTarget = this.params.has('getarget') ? Number(this.params.get('getarget')) || 16 // depuración: teselas más gruesas
+      : camH < 40 ? (hq ? 4 : 10) : camH < 150 ? (hq ? 8 : 18) : (hq ? 12 : 26);
     if (busy) {
       g.setFocus(focus, this.bakedGround(focus.x, focus.z));
       g.update(dt);
@@ -350,7 +351,14 @@ class World implements WorldApi {
       const r = g.rays;
       lines.push(`BVH ${g.bvhBuilt} teselas (${(g.bvhTris / 1e6).toFixed(2)} M tri, ${(g.bvhMs / Math.max(1, g.bvhBuilt)).toFixed(1)} ms c/u) · cola ${g.bvhPending} · rayos ${r.rays} (${(r.rayMs / Math.max(1, r.rays) * 1000).toFixed(0)} µs) · caché ${c?.cachedBlocks ?? 0} bloques`);
       const p = c ? c.query(focus.x, focus.z) : undefined;
-      lines.push(`puntos: malla ${c?.hits ?? 0} · respaldo ${c?.fallbacks ?? 0} (residuo ${(c?.resid ?? 0).toFixed(2)} m)`);
+      // % de consultas con malla en los últimos ~2 s
+      const hitsNow = c?.hits ?? 0, fbNow = c?.fallbacks ?? 0;
+      this.gWin.push([hitsNow, fbNow]); if (this.gWin.length > 5) this.gWin.shift();
+      const [h0, f0] = this.gWin[0], dh = hitsNow - h0, df = fbNow - f0;
+      const pct = dh + df > 0 ? (100 * dh) / (dh + df) : 100;
+      lines.push(`malla ${pct.toFixed(0)} % (últimos 2 s) · respaldo total ${fbNow} (rayo directo) · corrección de seguridad ${this.safetyFixes}`);
+      const vis = g.raycastDown(focus.x, focus.z, Math.max(focus.y, this.groundHeight(focus.x, focus.z)) + 3);
+      lines.push(`piso visible (rayo directo) ${vis === null ? 'ninguno' : vis.toFixed(2)} · devuelvo ${this.groundHeight(focus.x, focus.z).toFixed(2)} · nena ${focus.y.toFixed(2)}`);
       lines.push(p ? `nena: tope ${p.top.toFixed(1)} · suelo ${p.ground.toFixed(1)} · calle ${p.street.toFixed(1)} · horneado ${this.bakedGround(focus.x, focus.z).toFixed(1)} · ${p.blocked ? 'BLOQ' : 'libre'} · juego ${this.groundHeight(focus.x, focus.z).toFixed(1)}`
         : `nena: sin malla (respaldo horneado ${this.bakedGround(focus.x, focus.z).toFixed(1)} + residuo)`);
     }
@@ -555,7 +563,34 @@ class World implements WorldApi {
     c.group = g; c.built = true;
   }
 
+  /**
+   * Red de seguridad (estilo real visible): rayo corto hacia abajo desde 3 m sobre la nena contra la malla
+   * visible; si el piso visible está > 0,25 m sobre lo que devolvimos, se corrige esa celda (y vecinas).
+   * Para el águila (lejos del suelo), el techo visible bajo ella contra surfaceHeight.
+   */
+  private safetyNet(focus: THREE.Vector3) {
+    const g = this.google; if (!g || !this.googleActive || this.gBlend < 1) return;
+    const now = this.time;
+    for (const m of [this.gSafeG, this.gSafeS]) if (m.size > 400) for (const [k, v] of m) if (now - v.t > 20) m.delete(k);
+    const api = this.groundHeight(focus.x, focus.z);
+    const onFoot = focus.y - api < 3;
+    for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const x = focus.x + dx, z = focus.z + dz;
+      if (onFoot) {
+        const y = g.raycastDown(x, z, Math.max(focus.y, api) + 3);
+        const a = this.groundHeight(x, z);
+        if (y !== null && y > a + 0.25 && y < focus.y + 3) { this.gSafeG.set(this.cellK(x, z), { y: y + 0.04, t: now }); this.safetyFixes++; }
+      } else {
+        const y = g.raycastDown(x, z, focus.y + 3);
+        const a = this.surfaceHeight(x, z);
+        if (y !== null && y > a + 0.25) { this.gSafeS.set(this.cellK(x, z), { y: y + 0.04, t: now }); this.safetyFixes++; }
+      }
+    }
+  }
+
   update(dt: number, focus: THREE.Vector3): void {
+    this.gDirectBudget = 60;
+    this.safetyNet(focus);
     this.time += dt;
     const cam = this.ctx.camera;
     const camH = cam.position.y - this.bakedGround(cam.position.x, cam.position.z);
@@ -701,12 +736,34 @@ class World implements WorldApi {
   /** mezcla 0→1 (~0,8 s) entre alturas horneadas y de Google al cambiar de mundo: la nena y el águila no saltan */
   private gBlend = 0;
   private mixG(baked: number, real: number) { return baked + (real - baked) * this.gBlend; }
+  /** respaldo sin BVH: rayo directo contra las teselas visibles (caché por celda de 1 m, pocos por cuadro) */
+  private gDirect = new Map<number, number>();
+  private gDirectBudget = 0;
+  /** red de seguridad: piso/techo visibles medidos bajo la nena/águila que corrigen la respuesta en esa celda */
+  private gSafeG = new Map<number, { y: number; t: number }>();
+  private gSafeS = new Map<number, { y: number; t: number }>();
+  safetyFixes = 0;
+  private cellK(x: number, z: number) { return (Math.floor(x) + 32768) * 65536 + (Math.floor(z) + 32768); }
+  /** Superficie visible (tope) por rayo directo, para cuando la caché/BVH no tiene la celda. */
+  private gFallback(x: number, z: number): number {
+    const k = this.cellK(x, z), c = this.gDirect.get(k);
+    if (c !== undefined) return c;
+    const b = this.bakedGround(x, z) + (this.gcol?.resid ?? 0);
+    if (!this.google || this.gDirectBudget <= 0) return b;
+    this.gDirectBudget--;
+    const y = this.google.raycastDown(Math.floor(x) + 0.5, Math.floor(z) + 0.5, 3000);
+    const v = y === null ? b : y;
+    this.gDirect.set(k, v);
+    return v;
+  }
+  private safeG(x: number, z: number, v: number) { const c = this.gSafeG.get(this.cellK(x, z)); return c && c.y > v ? c.y : v; }
+  private safeS(x: number, z: number, v: number) { const c = this.gSafeS.get(this.cellK(x, z)); return c && c.y > v ? c.y : v; }
 
   groundHeight(x: number, z: number): number {
     const b = this.bakedGround(x, z);
     const p = this.gq(x, z);
     if (p === undefined) return b;
-    return Math.max(this.mixG(b, p ? p.ground : b + this.gcol!.resid), this.waterY);
+    return Math.max(this.mixG(b, this.safeG(x, z, p ? p.ground : this.gFallback(x, z))), this.waterY);
   }
 
   surfaceHeight(x: number, z: number): number {
@@ -715,7 +772,7 @@ class World implements WorldApi {
     if (p === undefined) return h;
     // real: el tope de la malla (techos reales: el águila no los atraviesa)
     const tt = this.vida ? this.vida.carTop(x, z) : -Infinity;
-    return Math.max(this.mixG(h, p ? p.top : this.bakedGround(x, z) + this.gcol!.resid), tt, this.waterY);
+    return Math.max(this.mixG(h, this.safeS(x, z, p ? p.top : this.gFallback(x, z))), tt, this.waterY);
   }
 
   private bakedSurface(x: number, z: number): number {
@@ -737,7 +794,7 @@ class World implements WorldApi {
     const p = this.gq(x, z);
     if (p !== undefined && this.gBlend >= 0.5) {
       if (p) return Math.max(p.top - p.street < 3.5 ? p.top : p.ground, this.waterY);
-      return Math.max(this.bakedGround(x, z) + this.gcol!.resid, this.waterY);
+      return Math.max(this.gFallback(x, z), this.waterY);
     }
     const g = this.bakedGround(x, z);
     let h = g;

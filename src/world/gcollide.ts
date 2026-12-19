@@ -22,7 +22,7 @@ export class MeshRaySource {
   /** Construye el BVH de cada malla de `root` (en el lugar; el índice no se toca: modo indirecto). Devuelve triángulos. */
   add(root: THREE.Object3D, err: number, owner: object = root): number {
     let tris = 0;
-    root.updateMatrixWorld(true);
+    root.updateWorldMatrix(true, true); // con los padres (si ya está colgada del grupo de teselas)
     root.traverse((o) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh || !m.geometry?.attributes?.position) return;
@@ -49,8 +49,21 @@ export class MeshRaySource {
     return any ? box : null;
   }
 
+  /**
+   * Recalcula matriz y caja de las mallas de `owner` con su matrixWorld ACTUAL. Las teselas se cargan antes de
+   * colgarse del grupo de 3d-tiles (sin la rotación ENU ni la alineación): hay que hacerlo al volverse visibles.
+   */
+  refreshOwner(owner: object) {
+    for (const it of this.items) {
+      if (it.owner !== owner) continue;
+      it.mesh.updateWorldMatrix(true, false);
+      it.inv.copy(it.mesh.matrixWorld).invert();
+      it.box.copy(it.mesh.geometry.boundingBox!).applyMatrix4(it.mesh.matrixWorld);
+    }
+  }
+
   /** Recalcula matrices y cajas (después de mover la raíz, p. ej. la alineación vertical). */
-  refresh() { for (const it of this.items) { it.mesh.updateMatrixWorld(true); it.inv.copy(it.mesh.matrixWorld).invert(); it.box.copy(it.mesh.geometry.boundingBox!).applyMatrix4(it.mesh.matrixWorld); } }
+  refresh() { for (const it of this.items) { it.mesh.updateWorldMatrix(true, false); it.inv.copy(it.mesh.matrixWorld).invert(); it.box.copy(it.mesh.geometry.boundingBox!).applyMatrix4(it.mesh.matrixWorld); } }
 
   /** Primer impacto de un rayo vertical hacia abajo desde (x, fromY, z); solo mallas activas (`active(owner)`). */
   cast(x: number, z: number, fromY: number, active: (owner: object) => boolean = () => true): RayHit | null {
@@ -163,9 +176,20 @@ export class GCollide {
     const st = this.street(x, z);
     if (st === null) { this.fallbacks++; return null; }
     this.hits++;
-    // lo que se ve es sólido: algo más de 1,2 m sobre la calle (pared, auto, árbol fotogramétrico que baja hasta el
-    // suelo) bloquea; cordones, escalones y pendientes de la barranca (siguen el terreno horneado) se caminan
-    if (top - st < 1.2) return { top, ground: top, street: st, blocked: false };
+    // lo que se ve es sólido: bloquea el lado ALTO de un escalón de más de 1,2 m en 1 m (pared, auto, borde de
+    // árbol fotogramétrico, muro de contención). Cordones, escalones bajos y pendientes se caminan.
+    const h = top - st;
+    if (h < 1.2) return { top, ground: top, street: st, blocked: false };
+    let step = false;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const n = this.topAt(ix + dx, iz + dz);
+      if (n !== null && n !== MISS && top - n > 1.2) { step = true; break; }
+    }
+    // y en zona llana, estar más de 3,5 m sobre la calle es estar dentro de un volumen (copa, techo): bloquea.
+    // En la barranca (terreno horneado con pendiente > 8 %) la "calle" de 12 m queda abajo: ahí solo valen los escalones.
+    const gx = this.baked(x + 2, z) - this.baked(x - 2, z), gz = this.baked(x, z + 2) - this.baked(x, z - 2);
+    const steep = Math.hypot(gx, gz) / 4 > 0.08;
+    if (!step && (steep || h < 3.5)) return { top, ground: top, street: st, blocked: false };
     return { top, ground: st, street: st, blocked: true };
   }
 

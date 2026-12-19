@@ -75,7 +75,7 @@ export class GoogleTiles {
       });
       tiles.addEventListener('tile-visibility-change', (e: { scene?: THREE.Object3D; visible?: boolean }) => {
         if (!e.scene) return;
-        if (e.visible) this.visibleScenes.add(e.scene); else this.visibleScenes.delete(e.scene);
+        if (e.visible) { this.visibleScenes.add(e.scene); this.rays.refreshOwner(e.scene); } else this.visibleScenes.delete(e.scene);
         if ((e.scene.userData as { bvh?: boolean }).bvh) this.onChange?.(new THREE.Box3().setFromObject(e.scene));
       });
       // cámara de colisión: mira hacia abajo sobre la nena para que bajo ella siempre haya teselas finas
@@ -122,9 +122,10 @@ export class GoogleTiles {
   setVisible(v: boolean) { this.root.visible = v; this.attrEl.style.display = v ? '' : 'none'; }
 
   /** Altura (y local) de la primera superficie bajo (x,z), o null si no hay teselas cargadas ahí. */
-  raycastDown(x: number, z: number): number | null {
-    this.ray.set(new THREE.Vector3(x, 3000, z), new THREE.Vector3(0, -1, 0));
-    this.ray.far = 6000;
+  raycastDown(x: number, z: number, fromY = 3000): number | null {
+    this.ray.set(new THREE.Vector3(x, fromY, z), new THREE.Vector3(0, -1, 0));
+    this.ray.far = fromY + 3000;
+    // (medido: determinante de las teselas > 0 y todas las caras aciertan desde arriba con FrontSide)
     const hit = this.ray.intersectObject(this.tiles.group, true)[0];
     return hit ? hit.point.y : null;
   }
