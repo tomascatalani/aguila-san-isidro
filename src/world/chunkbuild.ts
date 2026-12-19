@@ -111,13 +111,30 @@ function polyArea(pts: P2[]) { let A = 0; for (let i = 0; i < pts.length; i++) {
  * paredes (1 material, textura de departamentos; las casas usan una UV lisa), techos (tejas en gris + color por vértice)
  * y detalle cercano (ventanas, puertas, toldos, cercos; solo vértice).
  */
-export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: number) => number, mats: Materials, exclude: (x: number, z: number) => boolean, low = false) {
-  const walls = new Emit(new GeoBuf()), roofs = new Emit(new GeoBuf());
+/** Emisor que no emite (para pasadas que no necesitan esa capa). */
+class NoEmit extends Emit {
+  constructor() { super(new GeoBuf()); }
+  override poly() { /* nada */ }
+  override wallRect() { /* nada */ }
+  override wallGrad() { /* nada */ }
+  override box() { /* nada */ }
+}
+const NO_EMIT = new NoEmit();
+
+/**
+ * opts.cell: pasada de DETALLE de una sola celda de 125 m (clave "ix_iz"): solo los edificios de esa celda y solo
+ * sus mallas de detalle (se construyen a pedido cerca de la cámara y se sueltan lejos: miles de ventanas y rejas).
+ * Sin opts.cell: paredes, techos, sólidos y cercos, sin detalle; devuelve las celdas que tienen edificios.
+ */
+export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: number) => number, mats: Materials, exclude: (x: number, z: number) => boolean, low = false, opts: { cell?: string } = {}) {
+  const only = opts.cell;
+  const walls: Emit = only ? NO_EMIT : new Emit(new GeoBuf()), roofs: Emit = only ? NO_EMIT : new Emit(new GeoBuf());
+  const cellList = new Map<string, { cx: number; cz: number }>();
   // detalle cercano en celdas de 125 m: se muestra solo alrededor de la cámara (miles de ventanas por chunk)
   // detalle cercano en celdas de 125 m: completo (igual en las dos calidades) cerca de la cámara; en 'low', además,
   // una versión mínima (vidrios, puertas, zócalo, vidrieras) para la media distancia
   const DC = 125, detCells = new Map<string, { e: Emit; f: Emit | null; cx: number; cz: number }>();
-  let det: Emit = new Emit(new GeoBuf()), detF: Emit | null = null;
+  let det: Emit = NO_EMIT, detF: Emit | null = null;
   const fences: { x: number; z: number; hx: number; hz: number; yaw: number; top: number }[] = [];
   const solids: BuiltBuilding[] = [];
   const WUV = PLAIN_WALL_UV, RUV = PLAIN_ROOF_UV;
@@ -209,8 +226,12 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
     if (exclude(cx, cz)) continue;
     {
       const ix = Math.floor(cx / DC), iz = Math.floor(cz / DC), k = ix + '_' + iz;
-      let cell = detCells.get(k); if (!cell) detCells.set(k, (cell = { e: new Emit(new GeoBuf()), f: low ? new Emit(new GeoBuf()) : null, cx: (ix + 0.5) * DC, cz: (iz + 0.5) * DC }));
-      det = cell.e; detF = cell.f;
+      if (!only) { if (!cellList.has(k)) cellList.set(k, { cx: (ix + 0.5) * DC, cz: (iz + 0.5) * DC }); }
+      else {
+        if (k !== only) continue;
+        let cell = detCells.get(k); if (!cell) detCells.set(k, (cell = { e: new Emit(new GeoBuf()), f: low ? new Emit(new GeoBuf()) : null, cx: (ix + 0.5) * DC, cz: (iz + 0.5) * DC }));
+        det = cell.e; detF = cell.f;
+      }
     }
     const r1 = hash(cx, cz), r2 = hash(cz, cx), r3 = hash(cx * 1.7, cz * 0.3), r4 = hash(cz * 2.1 + 3, cx);
     const procFront = (flags & 2) !== 0 && n === 4;
@@ -427,7 +448,7 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
   }
   const meshes: THREE.Mesh[] = [];
   const add = (gb: GeoBuf, m: THREE.Material, near = false, name = '') => { const g = gb.build(); if (g) { const me = new THREE.Mesh(g, m); me.name = name; me.castShadow = true; me.receiveShadow = true; if (near) me.userData.near = 1; meshes.push(me); } };
-  add(walls.b, mats.wallHouse, false, 'paredes'); add(roofs.b, mats.roofTile, false, 'techos');
+  if (!only) { add(walls.b, mats.wallHouse, false, 'paredes'); add(roofs.b, mats.roofTile, false, 'techos'); }
   for (const cell of detCells.values()) {
     for (const [e, nm] of [[cell.e, 'detalle'], [cell.f, 'detalle-lejos']] as const) {
       if (!e) continue;
@@ -435,7 +456,7 @@ export function buildBuildings(recs: BuildingRec[], ground: (x: number, z: numbe
       if (meshes.length > n0) { const me = meshes[meshes.length - 1]; me.userData.cx = cell.cx; me.userData.cz = cell.cz; me.userData.far = nm === 'detalle-lejos'; }
     }
   }
-  return { meshes, solids, fences };
+  return { meshes, solids: only ? [] : solids, fences: only ? [] : fences, cells: cellList };
 }
 
 // ------------------ calles ------------------

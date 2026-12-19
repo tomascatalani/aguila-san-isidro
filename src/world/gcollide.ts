@@ -190,7 +190,15 @@ export class GCollide {
     const gx = this.baked(x + 2, z) - this.baked(x - 2, z), gz = this.baked(x, z + 2) - this.baked(x, z - 2);
     const steep = Math.hypot(gx, gz) / 4 > 0.08;
     if (!step && (steep || h < 3.5)) return { top, ground: top, street: st, blocked: false };
-    return { top, ground: st, street: st, blocked: true };
+    // bloqueado: el "suelo" es el piso caminable de al lado (lo más bajo a 1–2 m), no la calle estimada, que en
+    // un pozo o con teselas gruesas puede quedar metros abajo (un NPC parado ahí quedaría enterrado)
+    let floor = Infinity;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
+      const n = this.topAt(ix + dx, iz + dz);
+      if (n !== null && n !== MISS && n < floor) floor = n;
+    }
+    const ground = floor < top - 0.3 ? Math.max(floor, st) : Math.max(st, top - 1.2);
+    return { top, ground, street: st, blocked: true };
   }
 
   /** Por cuadro: renueva el presupuesto, precalienta la caché alrededor del foco y descarta bloques lejanos. */

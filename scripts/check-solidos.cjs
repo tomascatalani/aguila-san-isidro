@@ -76,7 +76,7 @@ const VC = String.raw`async (R) => {
   const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
   const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
   page.on('pageerror', (e) => console.log('pageerror', e.message));
-  await page.goto(mode === 'game' ? `http://localhost:${port}/?q=${q}&debug` : `http://localhost:${port}/src/world/dev.html?q=${q}`);
+  await page.goto(mode === 'game' ? `http://localhost:${port}/?q=${q}&debug&keepgeo` : `http://localhost:${port}/src/world/dev.html?q=${q}&keepgeo`);
   await page.waitForTimeout(35000);
   let totalBad = 0;
   for (const id of places.split(',')) {
