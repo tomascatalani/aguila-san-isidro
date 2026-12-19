@@ -6,7 +6,7 @@ import { BOUNDS, latLonToLocal } from '../core/geo';
 import { CHARACTERS } from '../core/config';
 import { placeholderGirl } from './girl';
 import { loadEagle, type EagleModel } from './eagle';
-import { EdgeCurtain, SparkTrail, TransformFx, glowSprite } from './fx';
+import { EdgeCurtain, SparkTrail, TransformFx, WindStreaks, glowSprite } from './fx';
 import { PlayerAudio } from './audio';
 
 // ---------- parámetros de sensación ----------
@@ -21,9 +21,9 @@ const JUMP_H = 0.9;          // m
 const JUMP_V = Math.sqrt(2 * GRAVITY * JUMP_H);
 const BODY_R = 0.25;
 
-const FLY_CRUISE = 15;       // m/s
+const FLY_CRUISE = 19;      // crucero sin tocar nada (~20 m/s planeando)
 const FLY_MIN = 7;
-const FLY_MAX = 48;
+const FLY_MAX = 58;
 const FLY_CEIL = 600;        // m
 const FLY_CLEAR = 6;         // m sobre la superficie (copas de árboles incluidas)
 const TURN_RATE = 1.15;      // rad/s por rad de alabeo
@@ -38,7 +38,6 @@ const CAM_PITCH_MIN = -0.45;
 const CAM_PITCH_MAX = 1.35;
 const BASE_FOV = 65;
 const BASE_HFOV = 90;        // FOV horizontal buscado en pantallas anchas
-const MAX_FOV_ADD = 13;      // FOV máx ~78°
 
 const TAU = Math.PI * 2;
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -112,6 +111,7 @@ export function createPlayer(): PlayerApi {
   let eagle!: EagleModel;
   let fx!: TransformFx;
   let trail!: SparkTrail;
+  let wind!: WindStreaks;
   let curtain!: EdgeCurtain;
   const halo = glowSprite();
   let audio: PlayerAudio | null = null;
@@ -749,7 +749,11 @@ export function createPlayer(): PlayerApi {
     if (flap) acc += 9;
     else if (climbAssist > 0) acc += 9 * climbAssist; // sube aleteando solo, sin perder velocidad
     if (inp.sprint) acc += 4;
-    else if (my > 0.05) { const tv = 20 + 12 * my; acc += (tv - flySpeed) * (flySpeed < tv ? 1.4 * Math.min(1, my * 1.5) : 0.3) + 9.8 * Math.sin(pitch) * 0.9 * (pitch > 0 ? 1 : 0); } // adelante: de ~20 a ~32 m/s en ~2 s
+    else if (my > 0.05) {
+      // adelante sostenido: hasta 32 m/s bajo 40 m, y "viento a favor" arriba: hasta ~55 m/s a ≥90 m;
+      // cerca de obstáculos (o trepando para esquivarlos) no pasa de 30
+      let tv = 20 + (12 + 23 * smooth(40, 90, aglS)) * my;
+      if (wallD < Infinity || climbAssist > 0.3) tv = Math.min(tv, 30); acc += (tv - flySpeed) * (flySpeed < tv ? 1.4 * Math.min(1, my * 1.5) : 0.7) + 9.8 * Math.sin(pitch) * 0.9 * (pitch > 0 ? 1 : 0); } // adelante: de ~20 a ~32 m/s en ~2 s
     else if (my < -0.05) acc -= 2.5 * -my; // atrás: frenar
     flySpeed = clamp(flySpeed + acc * dt, FLY_MIN, FLY_MAX);
 
@@ -765,7 +769,7 @@ export function createPlayer(): PlayerApi {
       bt = bt * (1 - k) + clamp(wrap(want - heading) * 1.5, -MAX_BANK, MAX_BANK) * k;
     }
     bank += (bt - bank) * damp(3, dt);
-    heading = wrap(heading + bank * TURN_RATE * dt * clamp(18 / flySpeed, 0.5, 1.3));
+    heading = wrap(heading + bank * TURN_RATE * dt * clamp(18 / flySpeed, 0.4, 1.3)); // rápido: giros más amplios
 
     // --- integrar con radio: nunca a menos de EAGLE_R de una pared ---
     const cp = Math.cos(pitch);
@@ -779,7 +783,14 @@ export function createPlayer(): PlayerApi {
       }
       return false;
     };
-    if (!hits(pos.x + hx, pos.z + hz, ny)) { pos.x += hx; pos.z += hz; }
+    // a alta velocidad (o con pocos cuadros) el paso puede ser de varios metros: revisar también en el medio
+    const stepL = Math.hypot(hx, hz);
+    const hitsPath = () => {
+      const n = Math.ceil(stepL / 2);
+      for (let k = 1; k <= n; k++) { const u = k / n; if (hits(pos.x + hx * u, pos.z + hz * u, pos.y + (ny - pos.y) * u)) return true; }
+      return false;
+    };
+    if (stepL > 2 ? !hitsPath() : !hits(pos.x + hx, pos.z + hz, ny)) { pos.x += hx; pos.z += hz; }
     else if (!hits(pos.x + hx, pos.z, ny)) { pos.x += hx; heading = wrap(heading + wrap(Math.atan2(hx, 0) - heading) * damp(3, dt)); }
     else if (!hits(pos.x, pos.z + hz, ny)) { pos.z += hz; heading = wrap(heading + wrap(Math.atan2(0, -hz) - heading) * damp(3, dt)); }
     else {
@@ -937,13 +948,14 @@ export function createPlayer(): PlayerApi {
     }
     camPitch = clamp(camPitch, CAM_PITCH_MIN, CAM_PITCH_MAX);
 
-    const spd = mode === 'fly' || land ? Math.min(flySpeed, 45) : Math.hypot(vel.x, vel.z);
+    const spd = mode === 'fly' || land ? Math.min(flySpeed, land ? 45 : FLY_MAX) : Math.hypot(vel.x, vel.z);
     const fovK = Math.pow(Math.tan(THREE.MathUtils.degToRad(25)) / Math.tan(THREE.MathUtils.degToRad(lastBaseFov / 2)), 0.6); // pantalla menos ancha: un poco más cerca
-    const wantDist = flyingCam ? tune.flyDist * fovK + clamp((spd - 10) * 0.04, 0, 0.8)
+    const wantDist = flyingCam ? tune.flyDist * fovK + clamp((spd - 10) * 0.02, 0, 0.4)
       : mode === 'transforming' ? 5 : 3.3 + 0.5 * clamp(spd / RUN_SPEED, 0, 1);
 
     if (!camInit) { camTarget.copy(focus); camDist = wantDist; }
-    camTarget.lerp(focus, damp(land ? 25 : 18, dt));
+    // en vuelo, sin atraso (a 55 m/s un suavizado deja al águila metros adelante y se ve chiquita)
+    if (mode === 'fly' && !land) camTarget.copy(focus); else camTarget.lerp(focus, damp(land ? 25 : 18, dt));
     const g0 = ground(camTarget.x, camTarget.z);
     // muy arriba de todo: no hace falta buscar obstáculos (ahorra consultas)
     const farAbove = flyingCam && camTarget.y - Math.max(g0, surface(camTarget.x, camTarget.z)) > 45;
@@ -1030,7 +1042,7 @@ export function createPlayer(): PlayerApi {
     const aspect = cam.aspect > 0 ? cam.aspect : 16 / 9;
     const baseFov = clamp((2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(BASE_HFOV / 2)) / aspect) * 180) / Math.PI, 46, BASE_FOV);
     lastBaseFov = baseFov;
-    const wantFov = baseFov + (flyingCam ? MAX_FOV_ADD * clamp((Math.min(spd, 50) - 15) / 30, 0, 1) : 3 * clamp(spd / RUN_SPEED, 0, 1));
+    const wantFov = baseFov + (flyingCam ? (9 * clamp((spd - 15) / 30, 0, 1) + 4 * clamp((spd - 42) / 13, 0, 1)) : 3 * clamp(spd / RUN_SPEED, 0, 1));
     fov += (wantFov - fov) * damp(2.5, dt);
     if (Math.abs(cam.fov - fov) > 0.01) { cam.fov = fov; cam.updateProjectionMatrix(); }
   }
@@ -1084,6 +1096,7 @@ export function createPlayer(): PlayerApi {
       c.scene.add(girlHolder, eagleHolder);
       fx = new TransformFx(c.scene);
       trail = new SparkTrail(c.scene);
+      wind = new WindStreaks(c.scene);
       curtain = new EdgeCurtain(c.scene);
       try { audio = new PlayerAudio(); } catch { audio = null; }
       c.focusOn = focusOn;
@@ -1131,6 +1144,7 @@ export function createPlayer(): PlayerApi {
         rig.update(dt);
       }
       trail.update(dt, pos, land ? 240 : 0);
+      wind.update(dt, pos, heading, flySpeed, mode === 'fly' && !land ? smooth(34, 52, flySpeed) : 0);
       const hm = halo.material as THREE.SpriteMaterial;
       hm.opacity += ((land ? 0.85 : 0) - hm.opacity) * damp(6, dt);
       halo.visible = hm.opacity > 0.02;

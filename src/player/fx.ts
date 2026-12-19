@@ -227,3 +227,52 @@ export function glowSprite(color = '#ffe6a0'): THREE.Sprite {
   s.visible = false;
   return s;
 }
+
+/** Líneas de viento sutiles a alta velocidad ("viento a favor"): aire quieto que el águila atraviesa. */
+export class WindStreaks {
+  private lines: THREE.LineSegments;
+  private readonly N = 32;
+  private air: Float32Array; // posiciones del aire (mundo)
+  private mat: THREE.LineBasicMaterial;
+  private init = false;
+  constructor(scene: THREE.Scene) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(this.N * 6), 3));
+    const col = new Float32Array(this.N * 6);
+    for (let i = 0; i < this.N; i++) col.set([0.75, 0.8, 0.85, 0, 0, 0], i * 6); // punta clara, cola que se apaga
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    this.mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+    this.lines = new THREE.LineSegments(g, this.mat);
+    this.lines.frustumCulled = false;
+    this.lines.visible = false;
+    this.air = new Float32Array(this.N * 3);
+    scene.add(this.lines);
+  }
+  private spawn(i: number, at: THREE.Vector3, fx: number, fz: number, near: boolean) {
+    const f = near ? 4 + Math.random() * 56 : 45 + Math.random() * 20;
+    const s = (Math.random() - 0.5) * 24, h = -5 + Math.random() * 12;
+    this.air[i * 3] = at.x + fx * f - fz * s;
+    this.air[i * 3 + 1] = at.y + h;
+    this.air[i * 3 + 2] = at.z + fz * f + fx * s;
+  }
+  /** strength 0..1 (0 = apagado); heading del águila; speed m/s */
+  update(dt: number, at: THREE.Vector3, heading: number, speed: number, strength: number) {
+    const k = this.mat.opacity + (strength * 0.3 - this.mat.opacity) * (1 - Math.exp(-dt * 3));
+    this.mat.opacity = k;
+    this.lines.visible = k > 0.01;
+    if (!this.lines.visible) { this.init = false; return; }
+    const fx = Math.sin(heading), fz = -Math.cos(heading);
+    if (!this.init) { for (let i = 0; i < this.N; i++) this.spawn(i, at, fx, fz, true); this.init = true; }
+    const p = this.lines.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const L = Math.min(6, speed * 0.09);
+    for (let i = 0; i < this.N; i++) {
+      const dx = this.air[i * 3] - at.x, dz = this.air[i * 3 + 2] - at.z;
+      const fwd = dx * fx + dz * fz, side = -dx * fz + dz * fx;
+      if (fwd < -8 || fwd > 70 || Math.abs(side) > 16 || Math.abs(this.air[i * 3 + 1] - at.y) > 12) this.spawn(i, at, fx, fz, false);
+      const x = this.air[i * 3], y = this.air[i * 3 + 1], z = this.air[i * 3 + 2];
+      p.setXYZ(i * 2, x, y, z);
+      p.setXYZ(i * 2 + 1, x + fx * L, y, z + fz * L);
+    }
+    p.needsUpdate = true;
+  }
+}

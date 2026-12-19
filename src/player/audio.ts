@@ -53,7 +53,7 @@ export class PlayerAudio {
     if (!this.ac || !this.windGain || !this.windFilter) return;
     if (!Number.isFinite(speed)) return;
     const t = this.ac.currentTime;
-    const x = Math.min(1, Math.max(0, (speed - (flying ? 5 : 3)) / (flying ? 40 : 10)));
+    const x = Math.min(1, Math.max(0, (speed - (flying ? 5 : 3)) / (flying ? 50 : 10)));
     const g = flying ? 0.05 + 0.55 * x * x : 0.08 * x;
     this.windGain.gain.setTargetAtTime(g, t, 0.15);
     this.windFilter.frequency.setTargetAtTime(250 + speed * 30, t, 0.2);
