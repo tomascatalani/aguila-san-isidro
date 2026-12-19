@@ -35,6 +35,8 @@ interface Mission {
   /** estrella gigante (modo libre): se cumple al tocarla */
   giant?: boolean;
   uid?: number;
+  /** estrellas gigantes extra en el camino (tramos largos) */
+  bonus?: { x: number; z: number; id: string; got: boolean }[];
 }
 let UID = 0;
 
@@ -277,6 +279,8 @@ export class Missions {
 
   /** La estrella gigante del modo libre fue tocada. */
   giantCollected() { this.giantGot = true; }
+  /** Se tocó una gigante del camino. */
+  bonusCollected(id: string) { const b = this.cur?.bonus?.find((q) => q.id === id); if (b) b.got = true; }
 
   /** Contador grande de estrellas (lo que le importa a ella). */
   setStars(n: number) {
@@ -291,7 +295,8 @@ export class Missions {
     if (!m) return null;
     m.uid ??= ++UID;
     const t = m.target();
-    return { key: String(m.uid), kind: m.kind ?? (t ? 'fly' : 'walk'), x: t?.x, z: t?.z, giant: m.giant };
+    const b = !m.giant ? m.bonus?.find((q) => !q.got) : undefined;
+    return { key: String(m.uid), kind: m.kind ?? (t ? 'fly' : 'walk'), x: t?.x, z: t?.z, giant: m.giant, giantAt: b ? { x: b.x, z: b.z, id: b.id } : undefined };
   }
 
   get freeMode() { return this.items.length > 0 && this.items.every((m) => m.done); }
@@ -341,6 +346,13 @@ export class Missions {
 
   update(dt: number, ctx: GameContext) {
     this.followFocus(ctx, dt);
+    // gigante del camino que ya quedó atrás: se saltea (no la persigue para atrás)
+    const bt = this.cur?.target();
+    if (this.cur?.bonus && bt) {
+      const p = ctx.player.position;
+      const dp = Math.hypot(bt.x - p.x, bt.z - p.z);
+      for (const b of this.cur.bonus) if (!b.got && dp < Math.hypot(bt.x - b.x, bt.z - b.z) - 250) b.got = true;
+    }
     this.guide(dt, ctx);
     if (this.freeWait > 0 && (this.freeWait -= dt) <= 0) this.pickFree(ctx);
     this.acc += dt;
@@ -446,6 +458,12 @@ export class Missions {
       this.lastArrow = NaN; this.lastBar = NaN;
       const t = cur?.target();
       this.startD = t ? Math.max(60, Math.hypot(t.x - ctx.player.position.x, t.z - ctx.player.position.z)) : 1;
+      // tramo largo en vuelo (p.ej. a lo de mamá, ~3 km): dos estrellas gigantes en el camino, al 50% y al 80%
+      if (cur && t && cur.kind === 'fly' && !cur.giant && !cur.bonus && this.startD > 1800) {
+        const p = ctx.player.position;
+        const u = (cur.uid ??= ++UID);
+        cur.bonus = [0.5, 0.8].map((f, k) => ({ x: p.x + (t.x - p.x) * f, z: p.z + (t.z - p.z) * f, id: `b${u}-${k}`, got: false }));
+      }
       const v = this.visual(cur ?? { icon: '🏆' }, 'ag-mcard-visual');
       this.cardVisual.replaceWith(v);
       this.cardVisual = v;

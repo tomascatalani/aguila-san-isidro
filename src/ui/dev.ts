@@ -48,9 +48,15 @@ const world: WorldApi = {
 // mapa real / dibujado (contrato de WorldApi): disponible a los 2 s, salvo ?nomap
 if (!params.has('nomap')) {
   const w = world as WorldApi & { mapStyle?: 'real' | 'dibujado'; realAvailable?: boolean; setMapStyle?: (s: 'real' | 'dibujado') => void };
-  w.mapStyle = 'real';
   w.realAvailable = false;
-  w.setMapStyle = (st) => { w.mapStyle = st; (window as unknown as { __mapCalls: string[] }).__mapCalls = [...((window as unknown as { __mapCalls?: string[] }).__mapCalls ?? []), st]; };
+  w.mapStyle = params.has('slowmap') || params.has('failmap') ? 'dibujado' : 'real';
+  w.setMapStyle = (st) => {
+    (window as unknown as { __mapCalls: string[] }).__mapCalls = [...((window as unknown as { __mapCalls?: string[] }).__mapCalls ?? []), st];
+    // ?slowmap: el real tarda 3 s en llegar; ?failmap: nunca llega y a los 3 s deja de estar disponible
+    if (st === 'real' && params.has('slowmap')) setTimeout(() => { w.mapStyle = 'real'; }, 3000);
+    else if (st === 'real' && params.has('failmap')) setTimeout(() => { w.realAvailable = false; }, 3000);
+    else w.mapStyle = st;
+  };
   setTimeout(() => { w.realAvailable = true; }, 2000);
 }
 

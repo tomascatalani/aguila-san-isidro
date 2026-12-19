@@ -15,6 +15,8 @@ export interface StarGoal {
   z?: number;
   /** estrella gigante arcoíris en el objetivo (vale 10) */
   giant?: boolean;
+  /** estrella gigante extra en el camino (tramos largos): dónde y con qué id */
+  giantAt?: { x: number; z: number; id: string };
 }
 
 interface Star { x: number; y: number; z: number; minY: number; ph: number; air: boolean; yInit: boolean }
@@ -88,7 +90,12 @@ export class Stars {
   /** estrellas juntadas en total */
   count = 0;
   onCollect: (count: number, streak: number) => void = () => {};
-  onGiant: () => void = () => {};
+  /** id: 'goal' (la gigante del modo libre) o el id de la gigante del camino */
+  onGiant: (id: string) => void = () => {};
+  /** la gigante quedó a la vista (una vez por gigante) */
+  onGiantSeen: (id: string) => void = () => {};
+  private giantId = '';
+  private giantSeen = new Set<string>();
   /** flechita dorada en el borde de la pantalla (la agrega index al HUD) */
   arrowEl = document.createElement('div');
 
@@ -257,7 +264,7 @@ export class Stars {
     this.regenCool -= dt;
     const p = ctx.player.position;
     const flying = ctx.player.mode !== 'walk';
-    const mk = `${goal?.key ?? '-'}|${goal?.kind}`;
+    const mk = `${goal?.key ?? '-'}|${goal?.kind}|${goal?.giantAt?.id ?? ''}`;
     if (mk !== this.key) { this.key = mk; this.generate(goal); }
     else if ((this.acc += dt) > 0.5) {
       this.acc = 0;
@@ -368,8 +375,13 @@ export class Stars {
       this.giant.visible = this.flare.visible = false;
       this.burst(g.x, g.y, g.z, MAXP);
       this.count += 10;
-      this.onGiant();
+      this.onGiant(this.giantId);
       return;
+    }
+    // "¡Mirá la estrella gigante!" la primera vez que entra en cuadro
+    if (!this.giantSeen.has(this.giantId) && dh < 900) {
+      this.pr.copy(g).project(cam);
+      if (this.pr.z < 1 && Math.abs(this.pr.x) < 0.8 && Math.abs(this.pr.y) < 0.85) { this.giantSeen.add(this.giantId); this.onGiantSeen(this.giantId); }
     }
     const d = c.distanceTo(g);
     const worldH = 2 * d * th; // alto visible a esa distancia
@@ -473,17 +485,20 @@ export class Stars {
     const flying = ctx.player.mode !== 'walk';
     this.modeKey = flying ? 'f' : 'w';
     // gigante
-    this.giantOn = !!(goal?.giant && goal.x !== undefined);
+    const gs = goal?.giantAt ?? (goal?.giant && goal.x !== undefined ? { x: goal.x, z: goal.z!, id: 'goal' } : null);
+    this.giantOn = !!gs;
     this.giant.visible = this.flare.visible = this.giantOn;
-    if (this.giantOn) {
+    if (gs) {
+      this.giantId = gs.id;
       // al costado del lugar, en aire libre (lejos de torres: así puede quedar baja y en cuadro), del lado de donde viene
-      const dx = p.x - goal!.x!, dz = p.z - goal!.z!, dl = Math.hypot(dx, dz) || 1;
+      const gx0 = gs.x, gz0 = gs.z;
+      const dx = p.x - gx0, dz = p.z - gz0, dl = Math.hypot(dx, dz) || 1;
       const around = (x: number, z: number) => Math.max(this.segSurf(x - 14, z, x + 14, z), this.segSurf(x, z - 14, x, z + 14));
-      let best = { x: goal!.x! + (dx / dl) * 60, z: goal!.z! + (dz / dl) * 60, sc: Infinity, h: 0 };
+      let best = { x: gx0 + (dx / dl) * 60, z: gz0 + (dz / dl) * 60, sc: Infinity, h: 0 };
       for (let k = 0; k < 16; k++) {
         const a = (k / 16) * Math.PI * 2;
         for (const r of [50, 80]) {
-          const x = goal!.x! + Math.cos(a) * r, z = goal!.z! + Math.sin(a) * r;
+          const x = gx0 + Math.cos(a) * r, z = gz0 + Math.sin(a) * r;
           const h = around(x, z) - this.gnd(x, z);
           const facing = 1 - (Math.cos(a) * dx + Math.sin(a) * dz) / dl; // 0 = del lado de donde viene
           const sc = h + facing * 6;

@@ -52,7 +52,7 @@ export class StartScreen {
         <p><span class="ag-i">💨</span>Botón verde: correr / picada</p>
         <p><span class="ag-i">⭐</span>Lista de misiones · 🔊 voz</p>
         <p><span class="ag-i">🌍</span>Mantener apretado 🌍: piso real / dibujado</p></div></div>`;
-    const credit = el('div', 'ag-credit', 'Mapa © colaboradores de OpenStreetMap · Imágenes Esri World Imagery');
+    const credit = el('div', 'ag-credit', 'Mapa © colaboradores de OpenStreetMap · Imágenes Esri World Imagery · Google · Cesium ion');
     // contenido en una columna con márgenes automáticos: centrado si entra, desplazable si no
     const col = el('div', 'ag-start-col');
     col.append(title, hero, this.bar, this.status, sub, howto, credit);

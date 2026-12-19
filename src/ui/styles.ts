@@ -40,6 +40,9 @@ export const CSS = /* css */ `
   left:calc(var(--sal) + var(--mm) + 30px);right:calc(var(--sar) + var(--aw) + 40px);bottom:calc(var(--sab) + 14px + var(--hh, 0px));pointer-events:none}
 .ag-place.ag-show{opacity:1;transform:none}
 .ag-celebrating .ag-place.ag-show{opacity:0}
+/* la banda de festejo ocupa el lugar de la brújula mientras dura */
+.ag-compass{transition:opacity .3s}
+.ag-celebrating .ag-compass{opacity:0}
 /* chico, abajo y en una sola línea por renglón: nunca más angosto que ~220 px ni corta palabras (la voz ya dice el lugar) */
 .ag-place-pill{display:flex;align-items:center;gap:8px;padding:5px 16px 5px 8px;border-radius:22px;background:rgba(27,42,74,.86);color:#fff;
   min-width:min(220px,100%);max-width:100%;line-height:1.15;box-sizing:border-box;white-space:nowrap}
@@ -190,6 +193,9 @@ export const CSS = /* css */ `
 .ag-joy-up.ag-show{animation:ag-joyup 1s ease-in-out 4}
 @keyframes ag-joyup{0%{opacity:0;transform:translate(-50%,30px)}40%{opacity:1}100%{opacity:0;transform:translate(-50%,-40px)}}
 .ag-mapbtn.ag-dim{opacity:.45}
+/* mapa real pedido y todavía cargando: anillo girando */
+.ag-mapbtn.ag-loading::before{content:"";position:absolute;inset:-5px;border-radius:50%;border:3px solid rgba(255,255,255,.25);border-top-color:#ffd43b;animation:ag-spin .9s linear infinite;pointer-events:none}
+@keyframes ag-spin{to{transform:rotate(360deg)}}
 .ag-confetti{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 
 /* ---------- Botones de acción ---------- */
