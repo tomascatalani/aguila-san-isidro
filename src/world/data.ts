@@ -77,6 +77,16 @@ export class SolidIndex {
         a.push(s);
       }
   }
+  remove(s: Solid) {
+    const cs = this.cs;
+    for (let ix = Math.floor(s.minX / cs); ix <= Math.floor(s.maxX / cs); ix++)
+      for (let iz = Math.floor(s.minZ / cs); iz <= Math.floor(s.maxZ / cs); iz++) {
+        const k = this.key(ix, iz), a = this.cells.get(k);
+        if (!a) continue;
+        const i = a.indexOf(s); if (i >= 0) a.splice(i, 1);
+        if (!a.length) this.cells.delete(k);
+      }
+  }
   find(x: number, z: number): Solid | null {
     const a = this.cells.get(this.key(Math.floor(x / this.cs), Math.floor(z / this.cs)));
     if (!a) return null;

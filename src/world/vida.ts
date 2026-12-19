@@ -185,8 +185,12 @@ export class Vida {
     this.birds.count = n; this.birds.instanceMatrix.needsUpdate = true;
   }
 
-  /** Tope de un vagón en (x, z), o -Infinity. */
+  private trainsOn = true;
+  setTrainsVisible(on: boolean) { this.trainsOn = on; this.trainMesh.visible = on; if (!on) this.carBoxes.length = 0; }
+
+  /** Tope de un vagón en (x, z), o -Infinity (sin trenes visibles, nada). */
   carTop(x: number, z: number): number {
+    if (!this.trainsOn) return -Infinity;
     let top = -Infinity;
     for (const b of this.carBoxes) {
       const dx = x - b.x, dz = z - b.z; if (dx * dx + dz * dz > 120) continue;

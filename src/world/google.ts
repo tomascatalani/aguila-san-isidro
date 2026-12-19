@@ -45,10 +45,11 @@ export class GoogleTiles {
     tiles.registerPlugin(new UnloadTilesPlugin());
     tiles.registerPlugin(new ReorientationPlugin({ lat: ORIGIN.lat * DEG, lon: ORIGIN.lon * DEG, height: ellipsoidHeight }));
     tiles.errorTarget = quality === 'high' ? 12 : 24;
-    tiles.lruCache.minSize = quality === 'high' ? 900 : 400;
-    tiles.lruCache.maxSize = quality === 'high' ? 1600 : 700;
-    tiles.lruCache.maxBytesSize = (quality === 'high' ? 700 : 300) * 2 ** 20;
-    tiles.lruCache.minBytesSize = (quality === 'high' ? 450 : 200) * 2 ** 20;
+    // memoria acotada (cada tesela además lleva su BVH): PC ~300 MB de teselas, celular ~120 MB
+    tiles.lruCache.minSize = quality === 'high' ? 450 : 200;
+    tiles.lruCache.maxSize = quality === 'high' ? 800 : 350;
+    tiles.lruCache.maxBytesSize = (quality === 'high' ? 320 : 120) * 2 ** 20;
+    tiles.lruCache.minBytesSize = (quality === 'high' ? 220 : 80) * 2 ** 20;
     // concurrencia acotada (evita 429 de Google)
     tiles.downloadQueue.maxJobs = quality === 'high' ? 6 : 4;
     tiles.parseQueue.maxJobs = quality === 'high' ? 4 : 2;

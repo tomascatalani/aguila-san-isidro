@@ -18,8 +18,8 @@ import { CESIUM_ION_TOKEN } from '../core/config';
 
 interface ChunkState {
   key: string; cx: number; cz: number;
-  data?: ChunkData; loading?: boolean; crowns?: boolean;
-  built?: boolean; group?: THREE.Group; trees?: TreeSet | null; greens?: THREE.Mesh[]; roadMeshes?: THREE.Mesh[]; detail?: THREE.Mesh[]; cars?: Float32Array; carBox?: number[]; fails?: number; retryAt?: number; solidsDone?: boolean;
+  data?: ChunkData; loading?: boolean; crowns?: boolean; solidList?: ReturnType<typeof makeSolid>[]; fences?: { x: number; z: number; hx: number; hz: number; yaw: number }[];
+  built?: boolean; group?: THREE.Group; trees?: TreeSet | null; greens?: THREE.Mesh[]; roadMeshes?: THREE.Mesh[]; detail?: THREE.Mesh[]; detailCells?: Map<string, { cx: number; cz: number; meshes: THREE.Mesh[] | null }>; cars?: Float32Array; carBox?: number[]; fails?: number; retryAt?: number; solidsDone?: boolean;
 }
 
 export interface WorldDebug {
@@ -220,7 +220,7 @@ class World implements WorldApi {
     // Mapa real (Google): independiente del satélite. Por defecto 'real' en PC, 'dibujado' en celular.
     if (this.params.has('debug')) this.makeGDebug();
     const tp = this.params.get('tiles');
-    this.mapStyle = tp === 'osm' ? 'dibujado' : tp === 'google' ? 'real' : this.low ? 'dibujado' : 'real';
+    this.styleWanted = tp === 'osm' ? 'dibujado' : tp === 'google' ? 'real' : this.low ? 'dibujado' : 'real';
     if (tp !== 'osm' && (tp === 'google' || !this.low)) this.startGoogle();
 
     // Red externa: forzada apagada, o se prueba UNA tesela ESRI (4 s). Mientras tanto se juega con la maqueta.
@@ -250,16 +250,26 @@ class World implements WorldApi {
    * Estilo del mapa a pie: 'real' (Google) o 'dibujado' (mapa propio). En vuelo SIEMPRE real si está disponible.
    * ?tiles=osm fuerza dibujado siempre; ?tiles=google real siempre. Por defecto: 'real' en PC, 'dibujado' en celular.
    */
-  mapStyle: 'real' | 'dibujado' = 'dibujado';
-  /** hay token, las teselas cargaron y la alineación está lista */
-  get realAvailable(): boolean { return !!this.google && this.google.aligned; }
+  /** lo que se ve ahora ('dibujado' hasta que el real esté visible) */
+  get mapStyle(): 'real' | 'dibujado' { return this.googleActive ? 'real' : 'dibujado'; }
+  /** el estilo pedido para andar a pie */
+  private styleWanted: 'real' | 'dibujado' = 'dibujado';
+  /**
+   * PC: hay token, las teselas cargaron y la alineación está lista. Celular: "se puede pedir" (hay token y red,
+   * Google se crea al primer setMapStyle('real')). Si la carga falla: false y queda dibujado.
+   */
+  get realAvailable(): boolean {
+    if (this.googleFailed || !CESIUM_ION_TOKEN || this.params.get('tiles') === 'osm' || import.meta.env.VITE_OFFLINE === '1' || this.params.get('sat') === '0') return false;
+    if (this.low && !this.google) return true;
+    return !!this.google && this.google.aligned;
+  }
   private googleFailed = false;
   private flying = false;
 
   setMapStyle(style: 'real' | 'dibujado') {
     if (this.tilesMode === 'osm' && this.params.get('tiles') === 'osm') return;
     if (this.params.get('tiles') === 'google') style = 'real';
-    this.mapStyle = style;
+    this.styleWanted = style;
     if (style === 'real' && !this.google && !this.googleFailed) this.startGoogle();
   }
 
@@ -276,7 +286,15 @@ class World implements WorldApi {
       // por defecto vale cualquier tesela activa (es lo que se ve); ?gerr=N exige teselas con error ≤ N m
       const maxErr = Number(this.params.get('gerr') ?? '') || 1e9;
       this.gcol = new GCollide(g.rays, (x, z) => this.bakedGround(x, z), g.isActive, { maxErr });
-      g.onChange = (box) => { this.gcol?.invalidate(box); this.gDirect.clear(); this.gSafeG.clear(); this.gSafeS.clear(); };
+      g.onChange = (box) => {
+        this.gcol?.invalidate(box);
+        // solo las celdas tocadas por la tesela que cambió (las demás siguen valiendo)
+        if (!box) { this.gDirect.clear(); this.gSafeG.clear(); this.gSafeS.clear(); return; }
+        for (const m of [this.gDirect, this.gSafeG, this.gSafeS] as Map<number, unknown>[]) for (const k of m.keys()) {
+          const x = Math.floor(k / 65536) - 32768, z = (k % 65536) - 32768;
+          if (x >= box.min.x - 1 && x <= box.max.x + 1 && z >= box.min.z - 1 && z <= box.max.z + 1) m.delete(k);
+        }
+      };
       this.tilesMode = this.params.get('tiles') === 'google' ? 'google' : 'hybrid';
       this.googleT = performance.now();
     } catch (e) { console.warn('3D Tiles no disponibles: mapa dibujado', e); this.google = null; this.googleFailed = true; this.tilesMode = 'osm'; }
@@ -290,12 +308,12 @@ class World implements WorldApi {
     if (this.gDebug) this.updateGDebug(dt, focus, camH);
     if (!g) return;
     const forced = this.tilesMode === 'google';
-    const wantReal = forced || this.flying || this.mapStyle === 'real';
+    const wantReal = forced || this.flying || this.styleWanted === 'real';
     // teselas: se actualizan si se muestran, si se van a mostrar, o si está por despegar (que estén listas)
     const busy = this.googleActive || wantReal || camH > 6 || !g.aligned;
     const hq = !this.low;
     g.tiles.errorTarget = this.params.has('getarget') ? Number(this.params.get('getarget')) || 16 // depuración: teselas más gruesas
-      : camH < 40 ? (hq ? 4 : 10) : camH < 150 ? (hq ? 8 : 18) : (hq ? 12 : 26);
+      : camH < 40 ? (hq ? 6 : 12) : camH < 150 ? (hq ? 10 : 20) : (hq ? 14 : 28);
     if (busy) {
       g.setFocus(focus, this.bakedGround(focus.x, focus.z));
       g.update(dt);
@@ -343,7 +361,9 @@ class World implements WorldApi {
     if (this.gDebugT > 0) return;
     this.gDebugT = 0.5;
     const g = this.google, c = this.gcol;
-    const lines = [`estilo a pie: ${this.mapStyle} · se ve: ${this.googleActive ? 'REAL' : 'dibujado'} · ${this.flying ? 'vuelo' : 'a pie'} ${camH.toFixed(0)} m · mezcla ${this.gBlend.toFixed(2)}`];
+    const mem = this.ctx.renderer.info.memory, heap = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+    const lines = [`memoria: ${mem.geometries} geometrías · ${mem.textures} texturas · heap JS ${heap ? Math.round(heap.usedJSHeapSize / 1048576) + ' MB' : '?'}`,
+      `estilo a pie: ${this.styleWanted} · se ve: ${this.googleActive ? 'REAL' : 'dibujado'} · ${this.flying ? 'vuelo' : 'a pie'} ${camH.toFixed(0)} m · mezcla ${this.gBlend.toFixed(2)}`];
     if (!g) lines.push(`real no disponible (${!CESIUM_ION_TOKEN ? 'sin token' : this.googleFailed ? 'falló la carga' : this.params.get('tiles') === 'osm' ? '?tiles=osm' : 'no iniciado (celular: setMapStyle real)'})`);
     else {
       const st = (g.tiles as unknown as { stats: { downloading: number; parsing: number; active?: number; used?: number } }).stats;
@@ -380,6 +400,8 @@ class World implements WorldApi {
         this.google?.setVisible(f.target);
         this.osmRoot.visible = !f.target;
         for (const h of this.homes) h.setMarkersOnly(f.target);
+        // trenes: en real quedarían a la altura del terreno horneado, no de las vías de Google
+        this.vida?.setTrainsVisible(!f.target);
         f.phase = 2; f.t = 0;
       }
     } else {
@@ -545,13 +567,17 @@ class World implements WorldApi {
     const b = buildBuildings(c.data.b, gh, this.mats, (x, z) => this.inHomeLot(x, z, 1.5), low);
     for (const m of b.meshes) { m.castShadow = this.ctx.renderer.shadowMap.enabled; m.receiveShadow = !low; g.add(m); }
     if (!c.solidsDone) {
-      for (const s of b.solids) this.solids.add(makeSolid(s.ring, s.top, s.ridge));
+      c.solidList = b.solids.map((s) => makeSolid(s.ring, s.top, s.ridge));
+      for (const s of c.solidList) this.solids.add(s);
+      c.fences = b.fences;
       for (const f of b.fences) this.addProp(f.x, f.z, f.hx, f.hz, f.yaw, f.top);
     }
     c.solidsDone = true;
     c.roadMeshes = [...buildRoads(c.data.r, this.meta.kinds, gh, this.mats, true, low), ...buildSmallWater(c.data.w, gh, this.mats)];
     for (const m of c.roadMeshes) g.add(m);
-    c.detail = b.meshes.filter((m) => m.userData.near);
+    // detalle (ventanas, rejas, jardines): por celda de 125 m, a pedido cerca de la cámara (ver update)
+    c.detailCells = new Map([...b.cells].map(([k, v]) => [k, { ...v, meshes: null }]));
+    c.detail = [];
     c.greens = buildGreens(c.data.g ?? [], gh, this.mats, low, (x, z) => {
       for (let j = 0; j < 9; j++) { const a = (j / 8) * Math.PI * 2, r = j === 8 ? 0 : 45; if (this.bakedGround(x + Math.cos(a) * r, z + Math.sin(a) * r) < this.waterY + 0.3) return true; }
       return false;
@@ -559,6 +585,16 @@ class World implements WorldApi {
     for (const m of c.greens) g.add(m);
     c.trees = buildTrees(c.data.t, gh, this.mats, low ? 2 : 1, !low && this.ctx.renderer.shadowMap.enabled);
     if (c.trees) g.add(c.trees.group);
+    // memoria: las mallas del chunk no se vuelven a leer en la CPU; al subirlas a la GPU se suelta la copia
+    // (?keepgeo la conserva, p. ej. para las verificaciones por raycast)
+    if (!this.params.has('keepgeo')) g.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || (m as unknown as THREE.InstancedMesh).isInstancedMesh) return;
+      const geo = m.geometry;
+      if (!geo.boundingSphere) geo.computeBoundingSphere();
+      if (!geo.boundingBox) geo.computeBoundingBox();
+      for (const a of [...Object.values(geo.attributes), ...(geo.index ? [geo.index] : [])]) (a as THREE.BufferAttribute).onUpload(freeArray);
+    });
     this.osmRoot.add(g);
     c.group = g; c.built = true;
   }
@@ -589,7 +625,13 @@ class World implements WorldApi {
   }
 
   update(dt: number, focus: THREE.Vector3): void {
-    this.gDirectBudget = 60;
+    this.gDirectBudget = 250; this.gSlowBudget = 6;
+    // primero las celdas que se pidieron y no entraron en el cuadro anterior (NPC lejos, puntos repetidos)
+    if (this.gWanted.size && this.google) {
+      for (const k of this.gWanted) { if (this.gDirectBudget <= 120) break; this.gWanted.delete(k); if (!this.gDirect.has(k)) this.measureCell(Math.floor(k / 65536) - 32768, (k % 65536) - 32768); }
+    }
+    if (this.gLast.size > 60000) this.gLast.clear();
+    if (this.gDirect.size > 60000) this.gDirect.clear();
     this.safetyNet(focus);
     this.time += dt;
     const cam = this.ctx.camera;
@@ -628,19 +670,31 @@ class World implements WorldApi {
     const list = [...this.chunks.values()].sort((a, b) => Math.hypot(a.cx - focus.x, a.cz - focus.z) - Math.hypot(b.cx - focus.x, b.cz - focus.z));
     let n = 0;
     const now = performance.now();
-    for (const c of list) { if (!c.data && !c.loading && this.loadingCount < 4 && !((c.retryAt ?? 0) > now)) { void this.loadChunk(c); if (++n >= 2) break; } }
-    if (!this.osmRoot.visible) return;
+    // datos: en celular solo alrededor (los lejanos se sueltan enteros: obstáculos, árboles, sólidos)
+    const loadR = this.low ? 1900 : Infinity, dropR = this.low ? 2700 : Infinity;
+    for (const c of list) {
+      const d = Math.hypot(c.cx - focus.x, c.cz - focus.z) - 250;
+      if (d > loadR) break;
+      if (!c.data && !c.loading && this.loadingCount < 4 && !((c.retryAt ?? 0) > now)) { void this.loadChunk(c); if (++n >= 2) break; }
+    }
+    if (dropR < Infinity && this.frameN++ % 30 === 0) for (const c of list) if (c.data && !c.loading && Math.hypot(c.cx - focus.x, c.cz - focus.z) - 250 > dropR) this.dropData(c);
+    if (!this.osmRoot.visible) {
+      // mapa real: lo construido del dibujado se suelta si queda lejos
+      // (en real no se dibuja: más allá de ~1,5–2 km de la cámara no se guarda; si vuelve el dibujado, se reconstruye)
+      for (const c of list) if (c.group && Math.hypot(c.cx - cam.position.x, c.cz - cam.position.z) - 250 > (this.low ? 1500 : 2000)) this.unloadChunk(c);
+      return;
+    }
     // construir con presupuesto de tiempo
     const t0 = performance.now();
     for (const c of list) {
       if (c.data && !c.built) {
-        if (Math.hypot(c.cx - cam.position.x, c.cz - cam.position.z) - 250 > (this.low ? 1300 : 5000) + 200) continue; // lejos: no construir
+        if (Math.hypot(c.cx - cam.position.x, c.cz - cam.position.z) - 250 > (this.low ? 1200 : 5000) + 150) continue; // lejos: no construir
         this.buildChunk(c); if (performance.now() - t0 > (this.low ? 5 : 8)) break;
       }
     }
     // visibilidad por distancia (chunks, árboles, pasto a baja altura)
     const low = this.low;
-    const chunkMax = low ? 1300 : 5000;
+    const chunkMax = low ? 1200 : 5000;
     const hiDist = low ? 200 : 400, treeMax = low ? 750 : 2600;
     const greensOn = camH < 30;
     for (const c of list) {
@@ -648,19 +702,36 @@ class World implements WorldApi {
       const d = Math.max(0, Math.hypot(c.cx - cam.position.x, c.cz - cam.position.z) - 250);
       c.group.visible = d < chunkMax;
       if (c.roadMeshes) for (const m of c.roadMeshes) m.visible = d < (low ? 600 : 1200);
-      if (c.detail) for (const m of c.detail) {
+      if (c.detailCells) for (const [key, cell] of c.detailCells) {
         // distancia de la cámara a la celda de 125 m: completo cerca (en 'low' ~60 m alrededor), mínimo en la media distancia
-        const nd = Math.hypot(Math.max(Math.abs(m.userData.cx - cam.position.x) - 62.5, 0), Math.max(Math.abs(m.userData.cz - cam.position.z) - 62.5, 0));
-        const near = nd < (low ? 60 : 330);
-        m.visible = d < 600 && (m.userData.far ? !near && nd < 200 : near);
+        const nd = Math.hypot(Math.max(Math.abs(cell.cx - cam.position.x) - 62.5, 0), Math.max(Math.abs(cell.cz - cam.position.z) - 62.5, 0));
+        const near = nd < (low ? 60 : 330), far = low && !near && nd < 200;
+        if ((near || far) && d < 600) {
+          if (!cell.meshes) this.detailQueue.push({ c, key, nd });
+          else for (const m of cell.meshes) m.visible = m.userData.far ? far : near;
+        } else if (cell.meshes) {
+          for (const m of cell.meshes) m.visible = false;
+          // bien lejos: se suelta (memoria); se vuelve a construir si la cámara vuelve
+          if (nd > (low ? 320 : 520)) { for (const m of cell.meshes) { m.geometry.dispose(); m.removeFromParent(); } cell.meshes = null; }
+        }
       }
       if (c.greens) for (const m of c.greens) m.visible = greensOn && d < 600;
       if (!c.trees) continue;
       c.trees.group.visible = d < treeMax;
       c.trees.hi[1].visible = d < hiDist * 1.2; // troncos
     }
+    // celdas de detalle pedidas: las más cercanas primero, con presupuesto de tiempo
+    if (this.detailQueue.length) {
+      this.detailQueue.sort((a, b) => a.nd - b.nd);
+      const t1 = performance.now();
+      for (const q of this.detailQueue) {
+        if (performance.now() - t1 > (low ? 3 : 5)) break;
+        this.buildDetailCell(q.c, q.key);
+      }
+      this.detailQueue.length = 0;
+    }
     // descarga de chunks muy lejanos (sesiones largas en celulares): se reconstruyen si se vuelve
-    const unload = chunkMax + (low ? 500 : 900);
+    const unload = chunkMax + (low ? 300 : 900);
     for (const c of list) {
       if (!c.group) continue;
       const d = Math.max(0, Math.hypot(c.cx - cam.position.x, c.cz - cam.position.z) - 250);
@@ -738,7 +809,12 @@ class World implements WorldApi {
   private mixG(baked: number, real: number) { return baked + (real - baked) * this.gBlend; }
   /** respaldo sin BVH: rayo directo contra las teselas visibles (caché por celda de 1 m, pocos por cuadro) */
   private gDirect = new Map<number, number>();
-  private gDirectBudget = 0;
+  private gDirectBudget = 0; private gSlowBudget = 0;
+  /** última altura real medida por celda (sobrevive a los cambios de tesela) y celdas pedidas sin presupuesto */
+  private gLast = new Map<number, number>();
+  private gWanted = new Set<number>();
+  /** diferencia Google − horneado por celda de 64 m */
+  private gResGrid = new Map<number, number>();
   /** red de seguridad: piso/techo visibles medidos bajo la nena/águila que corrigen la respuesta en esa celda */
   private gSafeG = new Map<number, { y: number; t: number }>();
   private gSafeS = new Map<number, { y: number; t: number }>();
@@ -748,13 +824,40 @@ class World implements WorldApi {
   private gFallback(x: number, z: number): number {
     const k = this.cellK(x, z), c = this.gDirect.get(k);
     if (c !== undefined) return c;
-    const b = this.bakedGround(x, z) + (this.gcol?.resid ?? 0);
-    if (!this.google || this.gDirectBudget <= 0) return b;
+    if (this.google && this.gDirectBudget > 0) {
+      const v = this.measureCell(x, z);
+      if (v !== null) return v;
+    } else if (this.google) this.gWanted.add(k); // sin rayos este cuadro: va primero en el próximo
+    // sin dato nuevo: la última altura real medida en esa celda (aunque la tesela haya cambiado), o el horneado más
+    // la diferencia real conocida más cercana (grilla de 64 m) — nunca el horneado "crudo"
+    const last = this.gLast.get(k);
+    if (last !== undefined) return last;
+    return this.bakedGround(x, z) + this.nearResid(x, z);
+  }
+
+  /** Mide la celda con un rayo (BVH; si no hay, rayo directo) y guarda la altura y la diferencia con lo horneado. */
+  private measureCell(x: number, z: number): number | null {
+    const g = this.google; if (!g) return null;
     this.gDirectBudget--;
-    const y = this.google.raycastDown(Math.floor(x) + 0.5, Math.floor(z) + 0.5, 3000);
-    const v = y === null ? b : y;
-    this.gDirect.set(k, v);
-    return v;
+    const cx = Math.floor(x) + 0.5, cz = Math.floor(z) + 0.5;
+    const h = g.rays.cast(cx, cz, 3000, g.isActive);
+    let y: number | null = h ? h.y : null;
+    if (y === null && this.gSlowBudget-- > 0) y = g.raycastDown(cx, cz, 3000);
+    if (y === null) return null;
+    const k = this.cellK(x, z);
+    this.gDirect.set(k, y); this.gLast.set(k, y);
+    this.gResGrid.set(this.resKey(cx, cz), y - this.bakedGround(cx, cz));
+    return y;
+  }
+  private resKey(x: number, z: number) { return (Math.floor(x / 64) + 4096) * 8192 + (Math.floor(z / 64) + 4096); }
+  /** diferencia Google − horneado más cercana conocida (misma celda de 64 m o vecinas), o la típica de la zona */
+  private nearResid(x: number, z: number): number {
+    const r = this.gResGrid.get(this.resKey(x, z)); if (r !== undefined) return r;
+    for (let d = 1; d <= 3; d++) for (let i = -d; i <= d; i++) for (let j = -d; j <= d; j++) {
+      if (Math.max(Math.abs(i), Math.abs(j)) !== d) continue;
+      const v = this.gResGrid.get(this.resKey(x + i * 64, z + j * 64)); if (v !== undefined) return v;
+    }
+    return this.gcol?.resid ?? 0;
   }
   private safeG(x: number, z: number, v: number) { const c = this.gSafeG.get(this.cellK(x, z)); return c && c.y > v ? c.y : v; }
   private safeS(x: number, z: number, v: number) { const c = this.gSafeS.get(this.cellK(x, z)); return c && c.y > v ? c.y : v; }
@@ -771,8 +874,7 @@ class World implements WorldApi {
     const h = p !== undefined && this.gBlend >= 1 ? this.bakedGround(x, z) : this.bakedSurface(x, z);
     if (p === undefined) return h;
     // real: el tope de la malla (techos reales: el águila no los atraviesa)
-    const tt = this.vida ? this.vida.carTop(x, z) : -Infinity;
-    return Math.max(this.mixG(h, this.safeS(x, z, p ? p.top : this.gFallback(x, z))), tt, this.waterY);
+    return Math.max(this.mixG(h, this.safeS(x, z, p ? p.top : this.gFallback(x, z))), this.waterY);
   }
 
   private bakedSurface(x: number, z: number): number {
@@ -836,7 +938,7 @@ class World implements WorldApi {
     const p = this.gq(x, z);
     if (p !== undefined && this.gBlend >= 0.5) {
       // real: choques de la malla (y los trenes, que se ven en los dos estilos); sin malla, nada invisible bloquea
-      return (p ? p.blocked : false) || (!!this.vida && this.vida.carTop(x, z) > -Infinity);
+      return p ? p.blocked : false; // (los trenes no se muestran en real: no bloquean)
     }
     if (this.solids.find(x, z) !== null) return true;
     if (this.propTop(x, z) > -Infinity) return true;
@@ -849,6 +951,50 @@ class World implements WorldApi {
     return false;
   }
 
+  private frameN = 0;
+  private detailQueue: { c: ChunkState; key: string; nd: number }[] = [];
+
+  private buildDetailCell(c: ChunkState, key: string) {
+    const cell = c.detailCells?.get(key);
+    if (!cell || cell.meshes || !c.data || !c.group) return;
+    const b = buildBuildings(c.data.b, (x, z) => this.bakedGround(x, z), this.mats, (x, z) => this.inHomeLot(x, z, 1.5), this.low, { cell: key });
+    cell.meshes = b.meshes;
+    for (const m of b.meshes) {
+      m.castShadow = this.ctx.renderer.shadowMap.enabled; m.receiveShadow = !this.low; m.visible = false;
+      if (!this.params.has('keepgeo')) { const geo = m.geometry; geo.computeBoundingSphere(); for (const a of [...Object.values(geo.attributes), ...(geo.index ? [geo.index] : [])]) (a as THREE.BufferAttribute).onUpload(freeArray); }
+      c.group.add(m);
+    }
+  }
+
+  /** Suelta los datos de un chunk muy lejano (celular) y todo lo que publicó: autos, cercos, troncos, copas, sólidos. */
+  private dropData(c: ChunkState) {
+    this.unloadChunk(c);
+    if (c.cars) for (let i = 0; i < c.cars.length; i += 5) this.removeProp(c.cars[i], c.cars[i + 2], 0.92, 2.2);
+    if (c.fences) for (const f of c.fences) this.removeProp(f.x, f.z, f.hx, f.hz);
+    if (c.solidList) for (const s of c.solidList) this.solids.remove(s);
+    const t = c.data?.t ?? [];
+    for (let i = 0; i + 3 < t.length; i += 4) {
+      const x = t[i], z = t[i + 1];
+      const k = (Math.floor(x / 2) + 8192) * 16384 + (Math.floor(z / 2) + 8192), a = this.trunks.get(k);
+      if (a) { for (let j = a.length - 2; j >= 0; j -= 2) if (a[j] === x && a[j + 1] === z) a.splice(j, 2); if (!a.length) this.trunks.delete(k); }
+      const rad = Math.max(2, t[i + 2] * 0.3);
+      for (let gx = Math.floor((x - rad) / 4); gx <= Math.floor((x + rad) / 4); gx++)
+        for (let gz = Math.floor((z - rad) / 4); gz <= Math.floor((z + rad) / 4); gz++) this.crownTop.delete((gx + 4096) * 8192 + (gz + 4096));
+    }
+    c.data = undefined; c.cars = undefined; c.carBox = undefined; c.fences = undefined; c.solidList = undefined;
+    c.solidsDone = false; c.crowns = false;
+  }
+
+  private removeProp(x: number, z: number, hx: number, hz: number) {
+    const r = Math.hypot(hx, hz);
+    for (let gx = Math.floor((x - r) / 4); gx <= Math.floor((x + r) / 4); gx++)
+      for (let gz = Math.floor((z - r) / 4); gz <= Math.floor((z + r) / 4); gz++) {
+        const k = (gx + 4096) * 8192 + (gz + 4096), a = this.props.get(k); if (!a) continue;
+        for (let j = a.length - 7; j >= 0; j -= 7) if (a[j] === x && a[j + 1] === z) a.splice(j, 7);
+        if (!a.length) this.props.delete(k);
+      }
+  }
+
   /** Libera la geometría de un chunk lejano (los materiales y geometrías de árboles son compartidos). */
   private unloadChunk(c: ChunkState) {
     if (!c.group) return;
@@ -859,9 +1005,11 @@ class World implements WorldApi {
     });
     if (c.trees) for (const im of c.trees.hi) im.dispose();
     c.group.removeFromParent();
-    c.group = undefined; c.built = false; c.trees = null; c.roadMeshes = undefined; c.detail = undefined; c.greens = undefined;
+    c.group = undefined; c.built = false; c.trees = null; c.roadMeshes = undefined; c.detail = undefined; c.detailCells = undefined; c.greens = undefined;
   }
 }
+
+function freeArray(this: THREE.BufferAttribute) { (this as unknown as { array: unknown }).array = null; }
 
 export function createWorld(): WorldApi {
   return new World();
