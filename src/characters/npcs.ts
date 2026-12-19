@@ -117,6 +117,7 @@ const FAMILY_RANGE = { max: 80, respawnFar: 115, spawnMin: 25, spawnMax: 60 };
 const HOME_RANGE = { wander: 45, respawnFar: 120, meet: 150 };
 const CROWD_RANGE = { max: 150, respawnFar: 175, spawnMin: 45, spawnMax: 140 };
 const GREET_DIST = 2.75; // a 2,5–3 m de la nena, a un costado en pantalla (35–45° del eje cámara→nena)
+const MAX_ANG = 0.87; // ≤50° del eje cámara→nena (más, queda pegado al borde de la pantalla)
 const MIN_DIST = 2.5; // nunca más cerca que esto (frena antes; si ella se le acerca, da un pasito atrás)
 const CALL_DIST = 4.2; // sin lugar bueno a la vista junto a ella (pared): la llama desde lo abierto, a 4–4,5 m
 const RUN_SPEED = 4.5; // sale a recibirla corriendo…
@@ -149,6 +150,8 @@ export const debugNpcs = {
   place: (_id: string, _x: number, _z: number, _h?: number) => {},
   /** que venga a saludar ya (sin esperar enfriamientos) */
   approach: (_id: string) => {},
+  /** mayor diferencia entre la altura de los NPC y world.groundHeight (todos, también lejos/ocultos) */
+  groundErr: () => ({ max: 0, n: 0 }),
   list: () => [] as { id: string; state: string; x: number; y: number; z: number; h: number; bubble: boolean; far: boolean; vis: boolean }[],
   said: [] as { t: number; id: string; text: string }[],
   paused: false,
@@ -205,13 +208,47 @@ export function createCharactersImpl(): CharactersApi {
     return t;
   }
 
-  /** el globito no se corta contra los bordes de la pantalla ni queda bajo el HUD de arriba:
-   *  se corre el ancla del sprite (center) para que entre completo en el cuadro */
+  // ---------- globito: dentro de la pantalla, fuera del HUD, sin tapar a la nena ni la cara del familiar
+  type Rect = { x0: number; y0: number; x1: number; y1: number };
+  /** zonas del HUD en NDC (minimapa, misiones, brújula, botones, joystick…), medidas del DOM cada ~0,5 s */
+  let hudRects: Rect[] = [];
+  let hudT = 0;
+  const HUD_SEL = '.ag-minimap, .ag-missions, .ag-compass, .ag-actions, .ag-joy, .ag-sound, .ag-mapbtn, .ag-banner.ag-show, .ag-place';
+  function refreshHud() {
+    hudRects = [];
+    try {
+      const cv = ctx.renderer.domElement.getBoundingClientRect();
+      if (!ctx.uiRoot || cv.width < 10 || cv.height < 10) return;
+      ctx.uiRoot.querySelectorAll<HTMLElement>(HUD_SEL).forEach((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4) return;
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || +cs.opacity < 0.1) return;
+        if (r.width * r.height > cv.width * cv.height * 0.5) return; // un contenedor de pantalla completa no cuenta
+        const m = 6; // margen en px
+        hudRects.push({
+          x0: ((r.left - m - cv.left) / cv.width) * 2 - 1, x1: ((r.right + m - cv.left) / cv.width) * 2 - 1,
+          y0: 1 - ((r.bottom + m - cv.top) / cv.height) * 2, y1: 1 - ((r.top - m - cv.top) / cv.height) * 2,
+        });
+      });
+    } catch { /* sin DOM (tests): sin zonas */ }
+  }
+  const over = (a: Rect, b: Rect) => Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)) * Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
+  /** rectángulo en pantalla de un cuerpo (pies→cabeza, ±media) */
+  function bodyRect(x: number, y0: number, y1: number, z: number, half: number): Rect | null {
+    const cam = ctx.camera;
+    tmp.set(x, y0, z).project(cam); if (tmp.z > 1) return null;
+    const fx = tmp.x, fy = tmp.y;
+    tmp.set(x, y1, z).project(cam); if (tmp.z > 1) return null;
+    const hy = tmp.y;
+    const hw = Math.max(0.02, Math.abs(hy - fy) * (half / Math.max(0.1, y1 - y0)) / (ctx.camera as THREE.PerspectiveCamera).aspect);
+    return { x0: Math.min(fx, tmp.x) - hw, x1: Math.max(fx, tmp.x) + hw, y0: Math.min(fy, hy), y1: Math.max(fy, hy) };
+  }
   const bubbleAnchor = new THREE.Vector3(), bubbleView = new THREE.Vector3();
-  function clampBubble(b: THREE.Sprite) {
+  const MAX_BUBBLE_H = 0.3; // alto máximo del globito en NDC (de cerca no tapa media pantalla)
+  function placeBubble(n: Npc, b: THREE.Sprite, dt: number) {
     const cam = ctx.camera as THREE.PerspectiveCamera;
-    b.center.set(0.5, 0);
-    if (!cam.isPerspectiveCamera) return;
+    if (!cam.isPerspectiveCamera) { b.center.set(0.5, 0); return; }
     b.updateWorldMatrix(true, false);
     b.getWorldPosition(bubbleAnchor);
     bubbleView.copy(bubbleAnchor).applyMatrix4(cam.matrixWorldInverse);
@@ -219,17 +256,40 @@ export function createCharactersImpl(): CharactersApi {
     if (depth < 0.3) return;
     bubbleAnchor.project(cam);
     const th = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
-    const H = b.scale.y / (depth * th), W = b.scale.x / (depth * th * cam.aspect); // tamaño en NDC
+    let H = b.scale.y / (depth * th);
+    if (H > MAX_BUBBLE_H) { b.scale.multiplyScalar(MAX_BUBBLE_H / H); H = MAX_BUBBLE_H; }
+    const W = b.scale.x / (depth * th * cam.aspect); // tamaño en NDC
     const ax = bubbleAnchor.x, ay = bubbleAnchor.y;
-    const mx = 0.97;
-    let cx = 0.5;
-    if (W < 2 * mx) cx = THREE.MathUtils.clamp(0.5, 1 - (mx - ax) / W, (ax + mx) / W);
-    // franja de arriba ocupada por el HUD (brújula al centro; tarjeta de misión arriba a la derecha)
-    const right = ax + (1 - cx) * W > 0.33;
-    const yTop = right ? 0.3 : 0.7;
-    let cy = 0;
-    if (ay + H > yTop) cy = Math.min(1.4, 1 - (yTop - ay) / H);
-    b.center.set(THREE.MathUtils.clamp(cx, 0, 1), cy);
+    const p = playerPos();
+    const girl = playerFlying() ? null : bodyRect(p.x, p.y, p.y + 1.15, p.z, 0.25);
+    const top = n.pos.y + n.rig.topY;
+    const face = bodyRect(n.pos.x, top - 0.32, top, n.pos.z, 0.16);
+    // del lado opuesto a la nena
+    const girlX = girl ? (girl.x0 + girl.x1) / 2 : ax;
+    const away = girlX < ax ? 1 : -1; // +1: la nena está a la izquierda → el globito hacia la derecha
+    const area = W * H;
+    const prev = b.userData.target as { cx: number; cy: number } | undefined;
+    let best = { cx: 0.5, cy: 0 }, bc = Infinity;
+    for (const cy of [0, 0.35, 0.7, 1.0]) {
+      for (let i = -2; i <= 12; i++) {
+        const cx = i / 10;
+        const r: Rect = { x0: ax - cx * W, x1: ax + (1 - cx) * W, y0: ay - cy * H, y1: ay + (1 - cy) * H };
+        const outX = Math.max(0, -0.98 - r.x0) + Math.max(0, r.x1 - 0.98), outY = Math.max(0, -0.98 - r.y0) + Math.max(0, r.y1 - 0.98);
+        let c = ((outX * H + outY * W) / area) * 60;
+        for (const h of hudRects) c += (over(r, h) / area) * 40;
+        if (girl) c += (over(r, girl) / area) * 50;
+        if (face) c += (over(r, face) / Math.max(1e-4, (face.x1 - face.x0) * (face.y1 - face.y0))) * 8;
+        // preferido: encima de su cabeza, corrido hacia el lado contrario a la nena
+        c += Math.abs(cx - (0.5 - 0.2 * away)) * 1.2 + cy * 1.5;
+        if (prev && (Math.abs(prev.cx - cx) > 0.05 || Math.abs(prev.cy - cy) > 0.05)) c += 0.6; // no saltar de lugar
+        if (c < bc) { bc = c; best = { cx, cy }; }
+      }
+    }
+    b.userData.target = best;
+    // suave: el globito se desliza a su lugar
+    const k = b.userData.placed ? Math.min(1, dt * 8) : 1;
+    b.userData.placed = true;
+    b.center.set(b.center.x + (best.cx - b.center.x) * k, b.center.y + (best.cy - b.center.y) * k);
   }
 
   /** frases que este personaje no dijo en los últimos LINE_COOLDOWN s */
@@ -431,6 +491,7 @@ export function createCharactersImpl(): CharactersApi {
     // ángulo respecto del eje cámara→nena (0 = justo detrás de ella)
     const ang = Math.acos(THREE.MathUtils.clamp((dx * fx + dz * fz) / (d * fl), -1, 1));
     let cost = Math.abs(ang - 0.7) * 3 + Math.abs(d - want) * 0.8;
+    if (ang > MAX_ANG) cost += 25 + (ang - MAX_ANG) * 20; // muy al costado: queda contra el borde de la pantalla
     if (want === GREET_DIST) {
       if (ang < 0.5) cost += 20; // escondido detrás de la nena
     } else if (project(p.x, p.z, 1.0)) {
@@ -441,6 +502,16 @@ export function createCharactersImpl(): CharactersApi {
     // dentro del cuadro actual y con margen (no en el borde)
     if (!project(x, z) || Math.abs(tmp.x) > 0.78 || tmp.y < -0.9 || tmp.y > 0.75) cost += 40;
     if (!clearLine(cam.x, cam.z, x, z)) cost += 20; // una casa entre la cámara y él
+    // que no lo tapen los botones / joystick / minimapa (en el celular los botones ocupan abajo a la derecha)
+    if (hudRects.length) {
+      const g = ground(x, z), br = bodyRect(x, g, g + 1.7, z, 0.25);
+      if (br) {
+        const a = Math.max(1e-4, (br.x1 - br.x0) * (br.y1 - br.y0));
+        let o = 0;
+        for (const h of hudRects) o += over(br, h);
+        cost += Math.min(1, o / a) * 30;
+      }
+    }
     // lejos de paredes
     for (let k = 0; k < 8; k++) {
       const a = (k / 8) * Math.PI * 2;
@@ -474,7 +545,7 @@ export function createCharactersImpl(): CharactersApi {
     }
     let best: { x: number; z: number } | null = null, bestCost = Infinity;
     for (const side of [side0, -side0]) {
-      for (const da of [0.7, 0.62, 0.78, 0.9, 1.1, 1.3]) {
+      for (const da of [0.7, 0.62, 0.78, 0.55, 0.85]) {
         for (const d of [GREET_DIST, 2.6, 3.0]) {
           const a = base + side * da;
           const x = p.x + Math.sin(a) * d, z = p.z - Math.cos(a) * d;
@@ -488,7 +559,7 @@ export function createCharactersImpl(): CharactersApi {
       // contra una pared: mejor quedarse en lo abierto, a la vista, y llamarla
       let fb: { x: number; z: number } | null = null, fc = Infinity;
       for (const side of [side0, -side0]) {
-        for (const da of [0.15, 0.25, 0.35, 0.5, 0.7, 0.9, 1.15, 1.4]) {
+        for (const da of [0.15, 0.25, 0.35, 0.5, 0.62, 0.75, 0.85]) {
           for (const d of [CALL_DIST, 4.0, 4.4]) {
             const a = base + side * da;
             const x = p.x + Math.sin(a) * d, z = p.z - Math.cos(a) * d;
@@ -729,6 +800,7 @@ export function createCharactersImpl(): CharactersApi {
         // solo en dev: para pruebas automáticas en el juego real (el render por software es muy lento)
         (window as unknown as Record<string, unknown>).__chars = { ctx, debug: debugNpcs, step: (dt: number, k: number) => { const pz = debugNpcs.paused; debugNpcs.paused = false; for (let i = 0; i < k; i++) api.update(dt); debugNpcs.paused = pz; } };
       }
+      debugNpcs.groundErr = () => { let max = 0; for (const n of npcs) max = Math.max(max, Math.abs(n.rig.root.position.y - ground(n.pos.x, n.pos.z))); return { max: +max.toFixed(3), n: npcs.length }; };
       debugNpcs.list = () => npcs.filter((n) => n.family).map((n) => ({ id: n.look.id, state: n.state, x: +n.pos.x.toFixed(1), y: +n.pos.y.toFixed(2), z: +n.pos.z.toFixed(1), h: +n.heading.toFixed(2), bubble: !!n.bubble, far: n.slotFar, vis: inView(n.pos.x, n.pos.y, n.pos.z) }));
       ctx.camera.updateMatrixWorld();
       projM.multiplyMatrices(ctx.camera.projectionMatrix, ctx.camera.matrixWorldInverse);
@@ -763,6 +835,8 @@ export function createCharactersImpl(): CharactersApi {
       const p = playerPos();
       const cam = ctx.camera.position;
       const flyingNow = playerFlying();
+      hudT -= dt;
+      if (hudT <= 0) { refreshHud(); hudT = 0.5; }
       if (flyingNow) lastFlight = time;
 
       for (const n of npcs) {
@@ -823,9 +897,18 @@ export function createCharactersImpl(): CharactersApi {
             if (!blocked(nx, nz)) { n.pos.x = nx; n.pos.z = nz; }
           }
         }
-        if (!playerFlying() && distH < 1.2 && distH > 1e-3) {
-          const k = (1.2 - distH) / distH;
-          n.pos.x += (n.pos.x - p.x) * k; n.pos.z += (n.pos.z - p.z) * k;
+        // nadie se le encima: la familia nunca a menos de MIN_DIST (llegue como llegue, o si ella camina hacia él);
+        // los peatones, a 1,2 m. Si atrás hay pared, se corre de costado.
+        const dNow = Math.hypot(p.x - n.pos.x, p.z - n.pos.z);
+        const minD = n.family ? MIN_DIST : 1.2;
+        if (!playerFlying() && dNow < minD && dNow > 1e-3) {
+          const ux = (n.pos.x - p.x) / dNow, uz = (n.pos.z - p.z) / dNow;
+          for (const a of [0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5]) {
+            const c = Math.cos(a), si = Math.sin(a);
+            const vx = ux * c - uz * si, vz = ux * si + uz * c;
+            const qx = p.x + vx * minD, qz = p.z + vz * minD;
+            if (!blocked(qx, qz)) { n.pos.x = qx; n.pos.z = qz; break; }
+          }
         }
         n.pos.y = ground(n.pos.x, n.pos.z);
         const root = n.rig.root;
@@ -869,7 +952,7 @@ export function createCharactersImpl(): CharactersApi {
           n.bubble.scale.set((h * img.width) / img.height, h, 1);
           n.bubble.position.y = n.rig.topY + 0.14;
           n.bubble.material.opacity = Math.min(1, n.bubbleT * 2);
-          clampBubble(n.bubble);
+          placeBubble(n, n.bubble, dt);
           if (n.bubbleT <= 0) { root.remove(n.bubble); disposeSprite(n.bubble); n.bubble = null; }
         }
       }
